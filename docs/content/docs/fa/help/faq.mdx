@@ -1,0 +1,47 @@
+---
+title: سؤالات متداول
+description: پرسش‌های پرتکرار درباره Heimdall — مجوز، سیستم‌های پشتیبانی‌شده، پایگاه‌های داده و کلاینت‌ها.
+icon: CircleQuestionMark
+---
+
+## آیا Heimdall رایگان و متن‌باز است؟
+
+بله. Heimdall تحت مجوز GPL-3.0 متن‌باز است. کد منبع آن روی
+[GitHub](https://github.com/HeimdallStudio/Heimdall-Panel) در دسترس است.
+
+## روی چه سیستم‌هایی اجرا می‌شود؟
+
+روی بیشتر توزیع‌های اصلی Linux (Ubuntu، Debian، CentOS/RHEL و مشتقات آن‌ها،
+Fedora، Arch، Alpine و موارد دیگر) روی معماری‌های `amd64`، `arm64` و دیگر معماری‌ها.
+همچنین به‌صورت یک کانتینر Docker اجرا می‌شود. به [نصب](/docs/guide/installation) مراجعه کنید.
+
+## SQLite یا PostgreSQL؟
+
+SQLite گزینه پیش‌فرض است و برای بیشتر استقرارها مناسب است. PostgreSQL برای
+راه‌اندازی‌های بزرگ‌تر از طریق `XUI_DB_TYPE=postgres` و `XUI_DB_DSN` در دسترس است — به
+[متغیرهای محیطی](/docs/reference/env-vars) مراجعه کنید.
+
+## کدام اپلیکیشن‌های کلاینت با آن کار می‌کنند؟
+
+هر کلاینت سازگار با Xray — برای مثال v2rayNG، Hiddify و Clash/Mihomo.
+لینک اشتراک‌گذاری یا کد QR یک کلاینت را وارد کنید، یا از
+[سابسکریپشن](/docs/config/subscription) استفاده کنید.
+
+## رابطه Heimdall با 3X-UI و X-UI چیست؟
+
+Heimdall بر پایهٔ پروژهٔ 3X-UI از MHSanaei توسعه یافته است و 3X-UI نیز از X-UI مشتق شده است.
+Heimdall پشتیبانی گسترده‌تر از پروتکل‌ها، پایداری بهبودیافته، حسابداری ترافیک به‌ازای هر کلاینت،
+مدیریت چندنودی، رابط کاربری ۱۳ زبانه و قابلیت‌های متعدد دیگری را اضافه می‌کند.
+
+## چگونه به‌روزرسانی کنم؟
+
+اسکریپت نصب را دوباره اجرا کنید (به‌صورت درجا به‌روزرسانی می‌شود)، یا استقرار Docker را از سورس به‌روزشده دوباره build کنید.
+به [نصب](/docs/guide/installation) و
+[صفحه نسخه‌ها](https://github.com/HeimdallStudio/Heimdall-Panel/releases) مراجعه کنید.
+
+## از کجا می‌توانم کمک بگیرم؟
+
+به کانال رسمی Telegram با نشانی [@XrayUI](https://t.me/XrayUI) برای
+اطلاعیه‌ها و پشتیبانی انجمن بپیوندید، یا یک ایشو روی
+[GitHub](https://github.com/HeimdallStudio/Heimdall-Panel/issues) باز کنید. برای مشکلات رایج، با
+[عیب‌یابی](/docs/help/troubleshooting) شروع کنید.
