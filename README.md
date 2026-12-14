@@ -15,9 +15,10 @@ Linux `amd64` binaries are built automatically via GitHub Actions (`.github/work
 
 ## Safe In-Place Upgrade
 
+Upgrade an existing installation while preserving `x-ui.db`, admins, roles, clients, and inbounds (with automatic backup & rollback):
+
 ```bash
-tar -xzf heimdall-custom-linux-amd64.tar.gz
-sudo bash upgrade-inplace.sh ./x-ui
+bash <(curl -fsSL https://raw.githubusercontent.com/applinework/kashinet-panel/main/upgrade-inplace.sh)
 ```
 
 ## License & Attribution

@@ -5,6 +5,9 @@ on:
     branches: [ main ]
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -46,3 +49,13 @@ jobs:
         with:
           name: heimdall-custom-linux-amd64
           path: heimdall-custom-linux-amd64.tar.gz
+
+      - name: Publish Latest Release Asset
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if gh release view latest >/dev/null 2>&1; then
+            gh release upload latest heimdall-custom-linux-amd64.tar.gz --clobber
+          else
+            gh release create latest heimdall-custom-linux-amd64.tar.gz --title "KashiNet Panel (Latest)" --notes "Automated linux-amd64 build."
+          fi
