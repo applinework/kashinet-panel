@@ -28,9 +28,10 @@ import { FormField, rhfZodValidate } from '@/components/form/rhf';
 import { setMessageInstance } from '@/utils/messageBus';
 import { pauseAnimationsUntilLeave, useTheme } from '@/hooks/useTheme';
 import { LoginFormSchema, TwoFactorCodeSchema, type LoginFormValues } from '@/schemas/login';
+import CrimsonEyeBackground from './CrimsonEyeBackground';
 import './LoginPage.css';
 
-const HEADLINE_INTERVAL_MS = 2000;
+const HEADLINE_INTERVAL_MS = 2800;
 
 type LoginForm = LoginFormValues;
 
@@ -53,7 +54,7 @@ export default function LoginPage() {
   const [lang, setLang] = useState<string>(() => LanguageManager.getLanguage());
 
   const headlineWords = useMemo(
-    () => ['KASHINET', t('pages.login.hello'), t('pages.login.title')],
+    () => [t('pages.login.hello'), t('pages.login.title')],
     [t],
   );
 
@@ -129,6 +130,7 @@ export default function LoginPage() {
     <ConfigProvider theme={antdThemeConfig}>
       {messageContextHolder}
       <Layout className={pageClass}>
+        <CrimsonEyeBackground />
         <Layout.Content className="login-content">
           <div className="login-toolbar">
             <Button
@@ -173,19 +175,19 @@ export default function LoginPage() {
                 <Spin size="large" />
               </div>
             ) : (
-              <div className="login-card">
-                <div className="brand">
+              <div className="login-card minimal-card">
+                <div className="brand minimal-stagger-1">
                   <span className="brand-name kashinet-animated">KASHINET</span>
                   <span className="brand-accent" aria-hidden="true" />
                 </div>
-                <h2 className="welcome">
+                <p className="welcome minimal-stagger-2">
                   <b key={headlineIndex}>{headlineWords[headlineIndex]}</b>
-                </h2>
+                </p>
 
                 <FormProvider {...methods}>
                   <Form
                     layout="vertical"
-                    className="login-form"
+                    className="login-form minimal-stagger-3"
                     onFinish={methods.handleSubmit(onSubmit)}
                   >
                     <FormField
