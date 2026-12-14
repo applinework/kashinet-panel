@@ -13,9 +13,9 @@ export default function PanelLayout() {
 
   return (
     <ConfigProvider theme={antdThemeConfig}>
-      <Layout style={{ minHeight: '100vh' }}>
+      <Layout hasSider style={{ minHeight: '100vh', flexDirection: 'row' }}>
         <AppSidebar />
-        <Layout style={{ minWidth: 0 }}>
+        <Layout style={{ minWidth: 0, flex: '1 1 auto' }}>
           <Outlet />
         </Layout>
       </Layout>
