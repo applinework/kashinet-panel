@@ -175,7 +175,8 @@ export default function AppSidebar() {
     for (const n of sidebarNodes) {
       if (!n.enable || n.id <= 0) continue;
       const dotColor = n.status === 'online' ? '#4ade80' : '#f87171';
-      const label = n.latencyMs && n.latencyMs > 0 ? `${n.name} (${n.latencyMs}ms)` : n.name;
+      const nodeName = n.name || `#${n.id}`;
+      const label = n.latencyMs && n.latencyMs > 0 ? `${nodeName} (${n.latencyMs}ms)` : nodeName;
       list.push({
         key: `/inbounds?node=${n.id}`,
         label,
