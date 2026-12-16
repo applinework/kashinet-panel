@@ -99,6 +99,7 @@ func (a *InboundController) getInbounds(c *gin.Context) {
 		jsonMsg(c, I18nWeb(c, "pages.inbounds.toasts.obtain"), err)
 		return
 	}
+	inbounds = a.clientService.FilterInboundsClientsForAdmin(user, inbounds)
 	jsonObj(c, inbounds, nil)
 }
 
@@ -111,6 +112,7 @@ func (a *InboundController) getInboundsSlim(c *gin.Context) {
 		jsonMsg(c, I18nWeb(c, "pages.inbounds.toasts.obtain"), err)
 		return
 	}
+	inbounds = a.clientService.FilterInboundsClientsForAdmin(user, inbounds)
 	jsonObj(c, inbounds, nil)
 }
 
@@ -158,6 +160,7 @@ func (a *InboundController) getInboundOptions(c *gin.Context) {
 
 // getInbound retrieves a specific inbound by its ID.
 func (a *InboundController) getInbound(c *gin.Context) {
+	user := session.GetLoginUser(c)
 	id, err := strconv.Atoi(c.Param("id"))
 	if err != nil {
 		jsonMsg(c, I18nWeb(c, "get"), err)
@@ -168,6 +171,7 @@ func (a *InboundController) getInbound(c *gin.Context) {
 		jsonMsg(c, I18nWeb(c, "pages.inbounds.toasts.obtain"), err)
 		return
 	}
+	inbound = a.clientService.FilterInboundClientsForAdmin(user, inbound)
 	jsonObj(c, inbound, nil)
 }
 
