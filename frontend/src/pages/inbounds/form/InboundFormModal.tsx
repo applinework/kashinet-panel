@@ -601,16 +601,21 @@ export default function InboundFormModal({
         <Input />
       </FormField>
 
-      {selectableNodes.length > 0 && isNodeEligible && (
+      {isNodeEligible && (
         <FormField name="nodeId" label={t('pages.inbounds.deployTo')}>
           <Select
             showSearch
-            disabled={mode === 'edit'}
-            placeholder={t('pages.inbounds.localPanel')}
+            optionFilterProp="label"
+            disabled={mode === 'edit' || selectableNodes.length === 0}
+            placeholder={
+              selectableNodes.length > 0
+                ? `${t('pages.inbounds.localPanel')} (Default)`
+                : `${t('pages.inbounds.localPanel')} (No remote nodes yet)`
+            }
             allowClear
             options={selectableNodes.map((n) => ({
               value: n.id,
-              label: `${n.name}${n.status === 'offline' ? ' (offline)' : ''}`,
+              label: `${n.name} — ${n.address} (${n.status === 'offline' ? 'offline' : n.latencyMs ? `${n.latencyMs}ms • online` : 'online'})`,
               disabled: n.status === 'offline',
             }))}
           />
