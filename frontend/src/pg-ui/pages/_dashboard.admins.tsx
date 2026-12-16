@@ -1,5 +1,8 @@
 import '@/pg-ui/styles/pasarguard.css'
 import { useState } from 'react';
+import { Button, Modal, Select, Space, Typography } from 'antd';
+import { LinkOutlined } from '@ant-design/icons';
+import { HttpUtil } from '@/utils';
 import { useTranslation } from 'react-i18next';
 import { Plus } from 'lucide-react';
 import { useForm } from 'react-hook-form';
@@ -30,6 +33,51 @@ export default function AdminsPage() {
   const [editingAdmin, setEditingAdmin] = useState<Partial<AdminDetails> | null>(null)
   const [isDialogOpen, setIsDialogOpen] = useState(false)
   const [adminCounts, setAdminCounts] = useState<{ total: number; active: number; disabled: number; limited: number } | null>(null)
+  const [syncOpen, setSyncOpen] = useState(false)
+  const [syncLoading, setSyncLoading] = useState(false)
+  const [syncAdmins, setSyncAdmins] = useState<{ id: number; username: string }[]>([])
+  const [syncInbounds, setSyncInbounds] = useState<{ id: number; remark: string; port: number; protocol: string }[]>([])
+  const [syncAdminId, setSyncAdminId] = useState<number | null>(null)
+  const [syncInboundIds, setSyncInboundIds] = useState<number[]>([])
+
+  const openSyncModal = async () => {
+    setSyncOpen(true)
+    try {
+      const [adminsRes, inboundsRes] = await Promise.all([
+        HttpUtil.get<{ id: number; username: string }[]>('/panel/api/admins/list', undefined, { silent: true }),
+        HttpUtil.get<{ id: number; remark: string; port: number; protocol: string }[]>('/panel/api/inbounds/options', undefined, { silent: true }),
+      ])
+      if (adminsRes?.success && Array.isArray(adminsRes.obj)) setSyncAdmins(adminsRes.obj)
+      if (inboundsRes?.success && Array.isArray(inboundsRes.obj)) setSyncInbounds(inboundsRes.obj)
+    } catch {
+      // ignore
+    }
+  }
+
+  const runAdminInboundSync = async (action: 'attach' | 'detach') => {
+    if (!syncAdminId || syncInboundIds.length === 0) {
+      toast.error('Please select an admin and at least one inbound.')
+      return
+    }
+    setSyncLoading(true)
+    try {
+      const res = await HttpUtil.post<{ count: number }>(
+        `/panel/api/admins/users/syncInbounds/${syncAdminId}`,
+        { inboundIds: syncInboundIds, action },
+      )
+      if (res?.success) {
+        toast.success(
+          action === 'attach'
+            ? `Applied to ${res.obj?.count ?? 0} clients of this admin!`
+            : `Detached from ${res.obj?.count ?? 0} clients of this admin!`,
+        )
+        setSyncOpen(false)
+        setSyncInboundIds([])
+      }
+    } finally {
+      setSyncLoading(false)
+    }
+  }
   const form = useForm<AdminFormValuesInput>({
     resolver: zodResolver(adminFormSchema),
     defaultValues: adminFormDefaultValues,
@@ -233,9 +281,67 @@ export default function AdminsPage() {
           <AdminsStatistics counts={adminCounts} />
         </div>
 
+        {canUpdateAdmins && (
+          <div style={{ display: 'flex', justifyContent: 'flex-end', marginBottom: 10 }}>
+            <Button type="primary" icon={<LinkOutlined />} onClick={openSyncModal}>
+              Sync Inbounds to Admin Clients
+            </Button>
+          </div>
+        )}
+
         <div className="animate-slide-up transform-gpu" style={{ animationDuration: '500ms', animationDelay: '250ms', animationFillMode: 'both' }}>
           <AdminsTable onEdit={handleEdit} onDelete={handleDelete} onToggleStatus={handleToggleStatus} onResetUsage={resetUsage} onTotalAdminsChange={setAdminCounts} />
         </div>
+
+        <Modal
+          open={syncOpen}
+          title="Sync Inbounds to All Clients of an Admin"
+          onCancel={() => setSyncOpen(false)}
+          footer={null}
+          destroyOnHidden
+        >
+          <Typography.Paragraph type="secondary" style={{ marginTop: 0 }}>
+            Select an admin and one or more inbounds to automatically attach or detach them across all clients owned by that admin.
+          </Typography.Paragraph>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+            <div>
+              <Typography.Text strong>Admin:</Typography.Text>
+              <Select
+                showSearch
+                optionFilterProp="label"
+                style={{ width: '100%', marginTop: 4 }}
+                placeholder="Select admin..."
+                value={syncAdminId}
+                onChange={(v) => setSyncAdminId(v)}
+                options={syncAdmins.map((a) => ({ value: a.id, label: `${a.username} (#${a.id})` }))}
+              />
+            </div>
+            <div>
+              <Typography.Text strong>Inbounds:</Typography.Text>
+              <Select
+                mode="multiple"
+                showSearch
+                optionFilterProp="label"
+                style={{ width: '100%', marginTop: 4 }}
+                placeholder="Select inbound(s)..."
+                value={syncInboundIds}
+                onChange={(vals) => setSyncInboundIds(vals)}
+                options={syncInbounds.map((ib) => ({
+                  value: ib.id,
+                  label: `${ib.remark || `#${ib.id}`} (${ib.protocol} :${ib.port})`,
+                }))}
+              />
+            </div>
+            <Space style={{ width: '100%', justifyContent: 'flex-end', marginTop: 8 }}>
+              <Button danger loading={syncLoading} onClick={() => runAdminInboundSync('detach')}>
+                Detach from Admin Clients
+              </Button>
+              <Button type="primary" loading={syncLoading} onClick={() => runAdminInboundSync('attach')}>
+                Apply to All Admin Clients
+              </Button>
+            </Space>
+          </div>
+        </Modal>
 
         {(canCreateAdmins || canUpdateAdmins) && (
           <AdminModal

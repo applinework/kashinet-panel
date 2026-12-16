@@ -3,13 +3,17 @@ package controller
 import (
 	"strconv"
 
+	"github.com/mhsanaei/3x-ui/v3/internal/web/service"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/service/panel"
 
 	"github.com/gin-gonic/gin"
 )
 
 type AdminController struct {
-	adminService panel.AdminService
+	adminService   panel.AdminService
+	clientService  service.ClientService
+	inboundService service.InboundService
+	xrayService    service.XrayService
 }
 
 func NewAdminController(g *gin.RouterGroup) *AdminController {
@@ -33,6 +37,7 @@ func (a *AdminController) initRouter(g *gin.RouterGroup) {
 	g.POST("/users/disableActive/:id", requireAdminPermission("users", "update"), a.disableActiveUsers)
 	g.POST("/users/activateDisabled/:id", requireAdminPermission("users", "update"), a.activateDisabledUsers)
 	g.POST("/users/removeAll/:id", requireAdminPermission("users", "delete"), a.removeAllUsers)
+	g.POST("/users/syncInbounds/:id", requireAdminPermission("users", "update"), a.syncInboundsUsers)
 }
 
 func (a *AdminController) current(c *gin.Context) {
@@ -185,4 +190,32 @@ func (a *AdminController) removeAllUsers(c *gin.Context) {
 	}
 	deleted, err := a.adminService.RemoveAllUsers(id)
 	jsonObj(c, gin.H{"count": deleted, "deleted": deleted}, err)
+}
+
+func (a *AdminController) syncInboundsUsers(c *gin.Context) {
+	id, err := strconv.Atoi(c.Param("id"))
+	if err != nil {
+		jsonMsg(c, I18nWeb(c, "get"), err)
+		return
+	}
+	var req struct {
+		InboundIds []int  `json:"inboundIds"`
+		Action     string `json:"action"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		jsonMsg(c, "sync inbounds", err)
+		return
+	}
+	updated, needRestart, err := a.clientService.SyncInboundsForAdmin(&a.inboundService, id, req.InboundIds, req.Action)
+	if err != nil {
+		jsonMsg(c, "sync inbounds", err)
+		return
+	}
+	if needRestart {
+		a.xrayService.SetToNeedRestart()
+	}
+	if updated > 0 {
+		notifyClientsChanged()
+	}
+	jsonObj(c, gin.H{"count": updated, "action": req.Action}, nil)
 }

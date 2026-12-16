@@ -3,13 +3,17 @@ package controller
 import (
 	"strconv"
 
+	"github.com/mhsanaei/3x-ui/v3/internal/web/service"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/service/panel"
 
 	"github.com/gin-gonic/gin"
 )
 
 type AdminRoleController struct {
-	roleService panel.AdminRoleService
+	roleService    panel.AdminRoleService
+	clientService  service.ClientService
+	inboundService service.InboundService
+	xrayService    service.XrayService
 }
 
 func NewAdminRoleController(g *gin.RouterGroup) *AdminRoleController {
@@ -67,10 +71,25 @@ func (a *AdminRoleController) update(c *gin.Context) {
 		jsonMsg(c, "update role", err)
 		return
 	}
+	oldRole, _ := a.roleService.Get(id)
 	row, err := a.roleService.Update(id, payload)
 	if err != nil {
 		jsonMsg(c, "update role", err)
 		return
+	}
+	if oldRole != nil && row != nil && !row.OwnerRole {
+		prevIDs := service.ExtractAllowedInboundIDsFromAccess(oldRole.Access)
+		nextIDs := service.ExtractAllowedInboundIDsFromAccess(row.Access)
+		addedIDs := service.DiffAddedInboundIDs(prevIDs, nextIDs)
+		if len(addedIDs) > 0 {
+			_, syncedClients, needRestart, _ := a.clientService.SyncAddedInboundsForRole(&a.inboundService, id, addedIDs)
+			if needRestart {
+				a.xrayService.SetToNeedRestart()
+			}
+			if syncedClients > 0 {
+				notifyClientsChanged()
+			}
+		}
 	}
 	jsonMsgObj(c, "update role", row, nil)
 }
