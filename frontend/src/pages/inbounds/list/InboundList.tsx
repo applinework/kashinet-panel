@@ -1,4 +1,5 @@
-import { useCallback, useMemo, useState, type Key } from 'react';
+import { useCallback, useEffect, useMemo, useState, type Key } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import {
   Button,
@@ -53,11 +54,32 @@ export default function InboundList({
   onBulkDelete,
 }: InboundListProps) {
   const { t } = useTranslation();
+  const [searchParams, setSearchParams] = useSearchParams();
   const [statsRecord, setStatsRecord] = useState<DBInboundRecord | null>(null);
   const [selectedRowKeys, setSelectedRowKeys] = useState<number[]>([]);
   // Node filter (#4997): 'all' shows everything, 0 is the local-panel
-  // sentinel (inbounds without a nodeId), otherwise a node id. Session-only.
-  const [nodeFilter, setNodeFilter] = useState<number | 'all'>('all');
+  // sentinel (inbounds without a nodeId), otherwise a node id. Synced with ?node=.
+  const parseNodeParam = useCallback((raw: string | null): number | 'all' => {
+    if (raw === null || raw === '' || raw === 'all') return 'all';
+    const n = Number(raw);
+    return Number.isFinite(n) ? n : 'all';
+  }, []);
+  const [nodeFilter, setNodeFilterState] = useState<number | 'all'>(() =>
+    parseNodeParam(searchParams.get('node')),
+  );
+  useEffect(() => {
+    setNodeFilterState(parseNodeParam(searchParams.get('node')));
+  }, [searchParams, parseNodeParam]);
+  const setNodeFilter = useCallback(
+    (next: number | 'all') => {
+      setNodeFilterState(next);
+      const nextParams = new URLSearchParams(searchParams);
+      if (next === 'all') nextParams.delete('node');
+      else nextParams.set('node', String(next));
+      setSearchParams(nextParams, { replace: true });
+    },
+    [searchParams, setSearchParams],
+  );
   const [searchKey, setSearchKey] = useState('');
 
   const showNodeFilter = useMemo(

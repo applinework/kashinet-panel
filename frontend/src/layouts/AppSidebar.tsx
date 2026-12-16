@@ -33,6 +33,7 @@ import { HttpUtil } from '@/utils';
 import { formatPanelVersion } from '@/lib/panel-version';
 import { pauseAnimationsUntilLeave, useTheme } from '@/hooks/useTheme';
 import { useAllSettings } from '@/api/queries/useAllSettings';
+import { useNodesQuery } from '@/api/queries/useNodesQuery';
 import { useAdmin } from '@/pg-ui/hooks/use-admin';
 import { ensurePgAdminI18n } from '@/pg-ui/i18n/admin-pages-bridge';
 import { canAccessRoute, hasPermission } from '@/pg-ui/utils/rbac';
@@ -103,8 +104,9 @@ export default function AppSidebar() {
   const { t } = useTranslation();
   const { isDark, isUltra, toggleTheme, toggleUltra } = useTheme();
   const navigate = useNavigate();
-  const { pathname, hash } = useLocation();
+  const { pathname, hash, search } = useLocation();
   const { allSetting } = useAllSettings();
+  const { nodes: sidebarNodes } = useNodesQuery();
   const { admin } = useAdmin();
   const showSubFormats = !!(allSetting.subJsonEnable || allSetting.subClashEnable);
 
@@ -165,13 +167,37 @@ export default function AppSidebar() {
     [t],
   );
 
+  const nodeChildren = useMemo<SubNavItem[]>(() => {
+    const list: SubNavItem[] = [
+      { key: '/nodes', label: t('menu.nodes', { defaultValue: 'Manage Nodes' }), dotColor: '#a855f7' },
+      { key: '/inbounds?node=0', label: t('pages.inbounds.localPanel', { defaultValue: 'Local Panel' }), dotColor: '#38bdf8' },
+    ];
+    for (const n of sidebarNodes) {
+      if (!n.enable || n.id <= 0) continue;
+      const dotColor = n.status === 'online' ? '#4ade80' : '#f87171';
+      const label = n.latencyMs && n.latencyMs > 0 ? `${n.name} (${n.latencyMs}ms)` : n.name;
+      list.push({
+        key: `/inbounds?node=${n.id}`,
+        label,
+        dotColor,
+      });
+    }
+    return list;
+  }, [sidebarNodes, t]);
+
   const allNavItems = useMemo<NavItem[]>(
     () => [
       { key: '/', icon: 'dashboard', title: t('menu.dashboard'), section: 'main' },
       { key: '/inbounds', icon: 'inbound', title: t('menu.inbounds'), section: 'main' },
       { key: '/clients', icon: 'team', title: t('menu.clients'), section: 'main' },
       { key: '/groups', icon: 'groups', title: t('menu.groups'), section: 'main' },
-      { key: '/nodes', icon: 'cluster', title: t('menu.nodes'), section: 'main' },
+      {
+        key: '/nodes',
+        icon: 'cluster',
+        title: t('menu.nodes'),
+        section: 'main',
+        children: sidebarNodes.length > 0 ? nodeChildren : undefined,
+      },
       { key: '/hosts', icon: 'hosts', title: t('menu.hosts', { defaultValue: 'Hosts' }), section: 'main', dot: true },
       { key: '/admins', icon: 'admins', title: t('admins.title', { defaultValue: 'Admins' }), section: 'workspace' },
       { key: '/admin-roles', icon: 'roles', title: t('adminRoles.title', { defaultValue: 'Admin Roles' }), section: 'workspace' },
@@ -181,7 +207,7 @@ export default function AppSidebar() {
       { key: '/xray', icon: 'tool', title: t('menu.xray'), section: 'workspace', children: xrayChildren },
       { key: '/api-docs', icon: 'apidocs', title: t('menu.apiDocs'), section: 'workspace' },
     ],
-    [t, settingsChildren, xrayChildren],
+    [t, settingsChildren, xrayChildren, nodeChildren, sidebarNodes.length],
   );
 
   const visibleNavItems = useMemo(
@@ -217,15 +243,18 @@ export default function AppSidebar() {
 
   const settingsActive = pathname === '/settings';
   const xrayActive = pathname === '/xray';
+  const nodesActive = pathname === '/nodes' || (pathname === '/inbounds' && search.includes('node='));
   const selectedKey = settingsActive
     ? `/settings${hash || '#general'}`
     : xrayActive
       ? `/xray${hash || '#basic'}`
-      : pathname === ''
-        ? '/'
-        : pathname;
+      : pathname === '/inbounds' && search.includes('node=')
+        ? `/inbounds${search}`
+        : pathname === ''
+          ? '/'
+          : pathname;
 
-  const openSubmenu = settingsActive ? '/settings' : xrayActive ? '/xray' : null;
+  const openSubmenu = settingsActive ? '/settings' : xrayActive ? '/xray' : nodesActive ? '/nodes' : null;
   const [openGroups, setOpenGroups] = useState<string[]>(() => (openSubmenu ? [openSubmenu] : []));
 
   useEffect(() => {
@@ -289,7 +318,9 @@ export default function AppSidebar() {
     const hasChildren = !!(item.children && item.children.length > 0);
     const isGroupOpen = hasChildren && (openGroups.includes(item.key) || searchQuery.trim().length > 0);
     const isActive = hasChildren
-      ? selectedKey.startsWith(`${item.key}#`) || selectedKey === item.key
+      ? selectedKey.startsWith(`${item.key}#`) ||
+        selectedKey === item.key ||
+        (item.children?.some((c) => c.key === selectedKey) ?? false)
       : selectedKey === item.key;
 
     const handleRowClick = () => {
