@@ -33,6 +33,16 @@ import './LoginPage.css';
 
 const HEADLINE_INTERVAL_MS = 2800;
 
+const SNOW_FLAKES = Array.from({ length: 24 }, (_, i) => ({
+  id: i,
+  left: ((i * 37 + 11) % 96) + 2,
+  size: 2.5 + (i % 4) * 1.1,
+  duration: 9 + (i % 6) * 2.2,
+  delay: -((i * 1.7) % 12),
+  drift: ((i % 2 === 0 ? 1 : -1) * (12 + (i % 5) * 6)),
+  opacity: 0.35 + (i % 4) * 0.14,
+}));
+
 type LoginForm = LoginFormValues;
 
 const basePath = window.X_UI_BASE_PATH || '';
@@ -131,6 +141,23 @@ export default function LoginPage() {
       {messageContextHolder}
       <Layout className={pageClass}>
         <CrimsonEyeBackground />
+        <div className="login-snow-layer" aria-hidden="true">
+          {SNOW_FLAKES.map((f) => (
+            <span
+              key={f.id}
+              className="login-snowflake"
+              style={{
+                left: `${f.left}%`,
+                width: `${f.size}px`,
+                height: `${f.size}px`,
+                opacity: f.opacity,
+                animationDuration: `${f.duration}s`,
+                animationDelay: `${f.delay}s`,
+                ['--snow-drift' as string]: `${f.drift}px`,
+              }}
+            />
+          ))}
+        </div>
         <Layout.Content className="login-content">
           <div className="login-toolbar">
             <Button
@@ -177,7 +204,10 @@ export default function LoginPage() {
             ) : (
               <div className="login-card minimal-card">
                 <div className="brand minimal-stagger-1">
-                  <span className="brand-name kashinet-animated">KASHINET</span>
+                  <div className="kashinet-snow-wrap">
+                    <span className="kashinet-snow-cap" aria-hidden="true" />
+                    <span className="brand-name kashinet-animated">KASHINET</span>
+                  </div>
                   <span className="brand-accent" aria-hidden="true" />
                 </div>
                 <p className="welcome minimal-stagger-2">

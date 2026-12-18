@@ -110,7 +110,7 @@ func (a *AdminController) add(c *gin.Context) {
 	}
 	// Automatically provision a dedicated delegated Bot API Token for non-owner admins
 	// so they can connect their own Telegram bot with strict ownership & quota enforcement.
-	if row != nil && row.Id > 0 && !row.Role.OwnerRole {
+	if row != nil && row.Id > 0 && row.RoleSlug != "owner" {
 		creatorID := 0
 		if u := session.GetLoginUser(c); u != nil {
 			creatorID = u.Id
@@ -259,7 +259,7 @@ func (a *AdminController) issueBotToken(c *gin.Context) {
 		creatorID = u.Id
 	}
 	var view *panel.ApiTokenView
-	if target.Role.OwnerRole {
+	if target.RoleSlug == "owner" {
 		view, err = a.apiTokenService.CreateWithOptions(panel.ApiTokenCreateOptions{
 			Name:             "bot-" + target.Username,
 			Kind:             model.ApiTokenKindService,
