@@ -563,19 +563,45 @@ func (s *ClientService) FilterClientEmailsForScope(scope ClientAccessScope, emai
 		return []string{}
 	}
 
+	// Owner with unrestricted group scope can see all visible online/inbound emails
+	// directly without dropping emails whose case differs or whose remote node row
+	// has not yet been backfilled into client_records.
+	if scope.Mode == ClientAccessAll && !scope.RestrictGroups {
+		out := make([]string, 0, len(emails))
+		seen := make(map[string]struct{}, len(emails))
+		for _, email := range emails {
+			key := strings.ToLower(strings.TrimSpace(email))
+			if key == "" {
+				continue
+			}
+			if _, dup := seen[key]; dup {
+				continue
+			}
+			seen[key] = struct{}{}
+			out = append(out, email)
+		}
+		return out
+	}
+
 	allowed := make(map[string]struct{}, len(emails))
-	for _, batch := range chunkStrings(emails, sqlInChunk) {
+	lowerEmails := make([]string, 0, len(emails))
+	for _, email := range emails {
+		if k := strings.ToLower(strings.TrimSpace(email)); k != "" {
+			lowerEmails = append(lowerEmails, k)
+		}
+	}
+	for _, batch := range chunkStrings(lowerEmails, sqlInChunk) {
 		var rows []string
 		query := applyClientAccessScope(
 			database.GetDB().Model(&model.ClientRecord{}),
 			scope,
 			"email",
-		).Where("email IN ?", batch)
+		).Where("LOWER(email) IN ?", batch)
 		if err := query.Pluck("email", &rows).Error; err != nil {
 			return []string{}
 		}
 		for _, email := range rows {
-			allowed[strings.ToLower(email)] = struct{}{}
+			allowed[strings.ToLower(strings.TrimSpace(email))] = struct{}{}
 		}
 	}
 

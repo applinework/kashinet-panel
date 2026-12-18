@@ -1,7 +1,7 @@
 import '@/pg-ui/styles/pasarguard.css'
 import { useState } from 'react';
-import { Button, Modal, Select, Space, Typography } from 'antd';
-import { LinkOutlined } from '@ant-design/icons';
+import { Button, Input, Modal, Select, Space, Typography } from 'antd';
+import { CopyOutlined, KeyOutlined, LinkOutlined } from '@ant-design/icons';
 import { HttpUtil } from '@/utils';
 import { useTranslation } from 'react-i18next';
 import { Plus } from 'lucide-react';
@@ -39,6 +39,40 @@ export default function AdminsPage() {
   const [syncInbounds, setSyncInbounds] = useState<{ id: number; remark: string; port: number; protocol: string }[]>([])
   const [syncAdminId, setSyncAdminId] = useState<number | null>(null)
   const [syncInboundIds, setSyncInboundIds] = useState<number[]>([])
+  const [botTokenOpen, setBotTokenOpen] = useState(false)
+  const [botTokenLoading, setBotTokenLoading] = useState(false)
+  const [botTokenAdminId, setBotTokenAdminId] = useState<number | null>(null)
+  const [issuedBotToken, setIssuedBotToken] = useState<string>('')
+
+  const openBotTokenModal = async () => {
+    setBotTokenOpen(true)
+    setIssuedBotToken('')
+    if (syncAdmins.length === 0) {
+      try {
+        const adminsRes = await HttpUtil.get<{ id: number; username: string }[]>('/panel/api/admins/list', undefined, { silent: true })
+        if (adminsRes?.success && Array.isArray(adminsRes.obj)) setSyncAdmins(adminsRes.obj)
+      } catch {
+        // ignore
+      }
+    }
+  }
+
+  const issueAdminBotToken = async () => {
+    if (!botTokenAdminId) {
+      toast.error('Please select an admin.')
+      return
+    }
+    setBotTokenLoading(true)
+    try {
+      const res = await HttpUtil.post<{ token?: string }>(`/panel/api/admins/botToken/${botTokenAdminId}`, {})
+      if (res?.success && res.obj?.token) {
+        setIssuedBotToken(res.obj.token)
+        toast.success('Dedicated Bot API Token generated!')
+      }
+    } finally {
+      setBotTokenLoading(false)
+    }
+  }
 
   const openSyncModal = async () => {
     setSyncOpen(true)
@@ -282,7 +316,10 @@ export default function AdminsPage() {
         </div>
 
         {canUpdateAdmins && (
-          <div style={{ display: 'flex', justifyContent: 'flex-end', marginBottom: 10 }}>
+          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginBottom: 10 }}>
+            <Button icon={<KeyOutlined />} onClick={openBotTokenModal}>
+              Admin Bot API Token
+            </Button>
             <Button type="primary" icon={<LinkOutlined />} onClick={openSyncModal}>
               Sync Inbounds to Admin Clients
             </Button>
@@ -340,6 +377,59 @@ export default function AdminsPage() {
                 Apply to All Admin Clients
               </Button>
             </Space>
+          </div>
+        </Modal>
+
+        <Modal
+          open={botTokenOpen}
+          title="Dedicated Admin Bot API Token (Scoped & Quota-Enforced)"
+          onCancel={() => setBotTokenOpen(false)}
+          footer={null}
+          destroyOnHidden
+        >
+          <Typography.Paragraph type="secondary" style={{ marginTop: 0 }}>
+            Generate a dedicated delegated API token for any admin to connect their Telegram bot. Every client created via this token is automatically owned by that admin and strictly deducted from their quota.
+          </Typography.Paragraph>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+            <div>
+              <Typography.Text strong>Admin:</Typography.Text>
+              <Select
+                showSearch
+                optionFilterProp="label"
+                style={{ width: '100%', marginTop: 4 }}
+                placeholder="Select admin..."
+                value={botTokenAdminId}
+                onChange={(v) => {
+                  setBotTokenAdminId(v)
+                  setIssuedBotToken('')
+                }}
+                options={syncAdmins.map((a) => ({ value: a.id, label: `${a.username} (#${a.id})` }))}
+              />
+            </div>
+            <Button type="primary" icon={<KeyOutlined />} loading={botTokenLoading} onClick={issueAdminBotToken} block>
+              Generate Dedicated Bot API Token
+            </Button>
+            {issuedBotToken && (
+              <div>
+                <Typography.Text strong>Bearer Token (shown once — copy now):</Typography.Text>
+                <Input.TextArea
+                  readOnly
+                  rows={2}
+                  value={issuedBotToken}
+                  style={{ fontFamily: 'monospace', fontSize: 12, marginTop: 4, marginBottom: 8 }}
+                />
+                <Button
+                  icon={<CopyOutlined />}
+                  onClick={async () => {
+                    await navigator.clipboard.writeText(issuedBotToken)
+                    toast.success('Bot API Token copied!')
+                  }}
+                  block
+                >
+                  Copy Bot API Token
+                </Button>
+              </div>
+            )}
           </div>
         </Modal>
 

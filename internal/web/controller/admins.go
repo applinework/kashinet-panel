@@ -3,17 +3,20 @@ package controller
 import (
 	"strconv"
 
+	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/service"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/service/panel"
+	"github.com/mhsanaei/3x-ui/v3/internal/web/session"
 
 	"github.com/gin-gonic/gin"
 )
 
 type AdminController struct {
-	adminService   panel.AdminService
-	clientService  service.ClientService
-	inboundService service.InboundService
-	xrayService    service.XrayService
+	adminService    panel.AdminService
+	apiTokenService panel.ApiTokenService
+	clientService   service.ClientService
+	inboundService  service.InboundService
+	xrayService     service.XrayService
 }
 
 func NewAdminController(g *gin.RouterGroup) *AdminController {
@@ -38,6 +41,7 @@ func (a *AdminController) initRouter(g *gin.RouterGroup) {
 	g.POST("/users/activateDisabled/:id", requireAdminPermission("users", "update"), a.activateDisabledUsers)
 	g.POST("/users/removeAll/:id", requireAdminPermission("users", "delete"), a.removeAllUsers)
 	g.POST("/users/syncInbounds/:id", requireAdminPermission("users", "update"), a.syncInboundsUsers)
+	g.POST("/botToken/:id", requireAdminPermission("admins", "update"), a.issueBotToken)
 }
 
 func (a *AdminController) current(c *gin.Context) {
@@ -103,6 +107,25 @@ func (a *AdminController) add(c *gin.Context) {
 	if err != nil {
 		jsonMsg(c, "create admin", err)
 		return
+	}
+	// Automatically provision a dedicated delegated Bot API Token for non-owner admins
+	// so they can connect their own Telegram bot with strict ownership & quota enforcement.
+	if row != nil && row.Id > 0 && !row.Role.OwnerRole {
+		creatorID := 0
+		if u := session.GetLoginUser(c); u != nil {
+			creatorID = u.Id
+		}
+		_, _ = a.apiTokenService.CreateWithOptions(panel.ApiTokenCreateOptions{
+			Name:             "bot-" + row.Username,
+			Kind:             model.ApiTokenKindDelegated,
+			SubjectAdminId:   row.Id,
+			CreatedByAdminId: creatorID,
+			Scopes: []string{
+				panel.ApiTokenScopeClientsRead,
+				panel.ApiTokenScopeClientsCreate,
+				panel.ApiTokenScopeCustomPanelManage,
+			},
+		})
 	}
 	jsonMsgObj(c, "create admin", row, nil)
 }
@@ -218,4 +241,46 @@ func (a *AdminController) syncInboundsUsers(c *gin.Context) {
 		notifyClientsChanged()
 	}
 	jsonObj(c, gin.H{"count": updated, "action": req.Action}, nil)
+}
+
+func (a *AdminController) issueBotToken(c *gin.Context) {
+	id, err := strconv.Atoi(c.Param("id"))
+	if err != nil {
+		jsonMsg(c, I18nWeb(c, "get"), err)
+		return
+	}
+	target, err := a.adminService.Get(id)
+	if err != nil || target == nil {
+		jsonMsg(c, "admin not found", err)
+		return
+	}
+	creatorID := 0
+	if u := session.GetLoginUser(c); u != nil {
+		creatorID = u.Id
+	}
+	var view *panel.ApiTokenView
+	if target.Role.OwnerRole {
+		view, err = a.apiTokenService.CreateWithOptions(panel.ApiTokenCreateOptions{
+			Name:             "bot-" + target.Username,
+			Kind:             model.ApiTokenKindService,
+			CreatedByAdminId: creatorID,
+		})
+	} else {
+		view, err = a.apiTokenService.CreateWithOptions(panel.ApiTokenCreateOptions{
+			Name:             "bot-" + target.Username,
+			Kind:             model.ApiTokenKindDelegated,
+			SubjectAdminId:   target.Id,
+			CreatedByAdminId: creatorID,
+			Scopes: []string{
+				panel.ApiTokenScopeClientsRead,
+				panel.ApiTokenScopeClientsCreate,
+				panel.ApiTokenScopeCustomPanelManage,
+			},
+		})
+	}
+	if err != nil {
+		jsonMsg(c, "issue bot token", err)
+		return
+	}
+	jsonObj(c, view, nil)
 }
