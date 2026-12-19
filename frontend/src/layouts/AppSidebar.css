@@ -137,14 +137,21 @@
   transform: rotate(180deg);
 }
 
-/* 2. Bottom Centered Floating Horizontal Glass Pill Dock */
+/* 2. Top-Centered Floating Horizontal Glass Pill Dock (inside Topbar) */
 .aura-bottom-dock-wrap {
   position: fixed;
   left: 50%;
-  bottom: 14px;
+  top: 17px;
+  bottom: auto;
   transform: translateX(-50%);
   z-index: 60;
   pointer-events: none;
+}
+
+@media (max-width: 1180px) {
+  .aura-bottom-dock-wrap {
+    display: none;
+  }
 }
 
 .aura-bottom-dock {
