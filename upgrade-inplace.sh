@@ -5,7 +5,7 @@ set -euo pipefail
 [[ $EUID -ne 0 ]] && { echo "Please run as root (sudo bash upgrade-inplace.sh)"; exit 1; }
 
 REPO="${KASHINET_REPO:-applinework/kashinet-panel}"
-RELEASE_URL="https://github.com/${REPO}/releases/latest/download/heimdall-custom-linux-amd64.tar.gz"
+RELEASE_URL="https://github.com/${REPO}/releases/download/latest/heimdall-custom-linux-amd64.tar.gz"
 TMP_DIR=""
 cleanup() { [[ -n "$TMP_DIR" && -d "$TMP_DIR" ]] && rm -rf "$TMP_DIR"; }
 trap cleanup EXIT
