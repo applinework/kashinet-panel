@@ -115,11 +115,17 @@
 }
 
 /* Signature Opaque Bright White Active Circular Pill */
-.aura-rail-btn.is-active {
+.aura-rail-btn.is-active,
+.aura-nav-host.is-dark .aura-rail-btn.is-active {
   background: #ffffff;
-  color: #14151a;
-  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.18);
+  color: #14151a !important;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.22);
   transform: scale(1.04);
+}
+
+.aura-rail-btn.is-active .anticon,
+.aura-nav-host.is-dark .aura-rail-btn.is-active .anticon {
+  color: #14151a !important;
 }
 
 .aura-rail-chevron {
@@ -198,11 +204,12 @@
 }
 
 /* Signature Solid Bright White Horizontal Active Pill */
-.aura-dock-tab.is-active {
+.aura-dock-tab.is-active,
+.aura-nav-host.is-dark .aura-dock-tab.is-active {
   background: #ffffff;
-  color: #14151a;
+  color: #14151a !important;
   font-weight: 600;
-  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.16);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.18);
 }
 
 .aura-dock-util {
