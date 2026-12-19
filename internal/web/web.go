@@ -249,6 +249,7 @@ func (s *Server) initRouter() (*gin.Engine, error) {
 	s.panel = controller.NewXUIController(g)
 	g.GET("/panel/api/openapi.json", controller.ServeOpenAPISpec)
 	s.api = controller.NewAPIController(g)
+	s.api.RegisterMCP(engine)
 
 	// Initialize WebSocket hub
 	s.wsHub = websocket.NewHub()

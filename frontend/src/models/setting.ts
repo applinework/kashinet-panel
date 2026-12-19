@@ -25,6 +25,7 @@ export class AllSetting {
   tgMemory = 80;
   tgLang = 'en-US';
   twoFactorEnable = false;
+  mcpEnable = false;
   twoFactorToken = '';
   xrayTemplateConfig = '';
   subEnable = true;

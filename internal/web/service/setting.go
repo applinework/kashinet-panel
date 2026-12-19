@@ -54,6 +54,7 @@ var defaultValueMap = map[string]string{
 	"nodeMtlsClientCertPem":       "",
 	"nodeMtlsClientKeyPem":        "",
 	"nodeMtlsClientCAPem":         "",
+	"mcpEnable":                   "false",
 	"webBasePath":                 normalizeBasePath(getEnv("XUI_INIT_WEB_BASE_PATH", "/")),
 	"sessionMaxAge":               "360",
 	"trustedProxyCIDRs":           "127.0.0.1/32,::1/128",
@@ -681,6 +682,10 @@ func (s *SettingService) GetBasePath() (string, error) {
 		return "", err
 	}
 	return normalizeBasePath(basePath), nil
+}
+
+func (s *SettingService) GetMcpEnable() (bool, error) {
+	return s.getBool("mcpEnable")
 }
 
 func (s *SettingService) GetTimeLocation() (*time.Location, error) {

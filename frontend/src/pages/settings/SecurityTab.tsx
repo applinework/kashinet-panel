@@ -203,7 +203,21 @@ export default function SecurityTab({ allSetting, updateSetting, saveSetting }: 
         ...(canManageApiTokens ? [{
           key: '3',
           label: catTabLabel(<ApiOutlined />, t('pages.nodes.apiToken'), isMobile),
-          children: <ApiTokenTab />,
+          children: (
+            <>
+              <SettingListItem
+                paddings="small"
+                title="MCP Server (/panel/api/mcp)"
+                description="Lets AI agents manage this panel through /panel/api/mcp with an API token. Leave it off unless you use one."
+              >
+                <Switch
+                  checked={!!allSetting.mcpEnable}
+                  onChange={(checked) => updateSetting({ mcpEnable: checked })}
+                />
+              </SettingListItem>
+              <ApiTokenTab />
+            </>
+          ),
         }] : []),
       ]} />
 

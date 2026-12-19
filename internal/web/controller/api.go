@@ -4,7 +4,9 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/mhsanaei/3x-ui/v3/internal/web/mcp"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/middleware"
+	"github.com/mhsanaei/3x-ui/v3/internal/web/service"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/service/panel"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/service/tgbot"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/session"
@@ -23,6 +25,8 @@ type APIController struct {
 	xraySettingController *XraySettingController
 	userService           panel.UserService
 	apiTokenService       panel.ApiTokenService
+	settingService        service.SettingService
+	apiGroup              *gin.RouterGroup
 	Tgbot                 tgbot.Tgbot
 }
 
@@ -163,6 +167,25 @@ func (a *APIController) initRouter(g *gin.RouterGroup) {
 
 	// Extra routes
 	api.POST("/backuptotgbot", a.BackuptoTgbot)
+	a.apiGroup = api
+}
+
+func (a *APIController) requireMCPEnabled(c *gin.Context) {
+	if enabled, err := a.settingService.GetMcpEnable(); err != nil || !enabled {
+		c.AbortWithStatus(http.StatusNotFound)
+		return
+	}
+	c.Next()
+}
+
+// RegisterMCP mounts the Streamable HTTP MCP endpoint (/panel/api/mcp) on the API group.
+func (a *APIController) RegisterMCP(router http.Handler) {
+	if a.apiGroup == nil || router == nil {
+		return
+	}
+	mcpHandler := gin.WrapH(mcp.NewHandler(router))
+	a.apiGroup.POST(mcp.Path, a.requireMCPEnabled, mcpHandler)
+	a.apiGroup.GET(mcp.Path, a.requireMCPEnabled, mcpHandler)
 }
 
 // BackuptoTgbot sends a backup of the panel data to Telegram bot admins.

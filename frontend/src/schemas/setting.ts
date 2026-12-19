@@ -29,6 +29,7 @@ export const AllSettingSchema = z.object({
   tgCpu: z.number().int().min(0).max(100).optional(),
   tgLang: z.string().optional(),
   twoFactorEnable: z.boolean().optional(),
+  mcpEnable: z.boolean().optional(),
   twoFactorToken: z.string().optional(),
   xrayTemplateConfig: z.string().optional(),
   subEnable: z.boolean().optional(),
