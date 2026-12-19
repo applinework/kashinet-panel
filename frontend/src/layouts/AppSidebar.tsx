@@ -1,8 +1,8 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useMemo, useState } from 'react';
 import type { ComponentType } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
-import { Drawer, Tooltip } from 'antd';
+import { Drawer, Popover, Tooltip } from 'antd';
 import {
   ApiOutlined,
   CloseOutlined,
@@ -12,13 +12,10 @@ import {
   ExportOutlined,
   GlobalOutlined,
   ImportOutlined,
-  LeftOutlined,
   LogoutOutlined,
   MenuOutlined,
   MoonOutlined,
-  RightOutlined,
   SafetyOutlined,
-  SearchOutlined,
   SettingOutlined,
   SunOutlined,
   SwapOutlined,
@@ -30,16 +27,13 @@ import {
 } from '@ant-design/icons';
 
 import { HttpUtil } from '@/utils';
-import { formatPanelVersion } from '@/lib/panel-version';
 import { pauseAnimationsUntilLeave, useTheme } from '@/hooks/useTheme';
-import { useAllSettings } from '@/api/queries/useAllSettings';
 import { useNodesQuery } from '@/api/queries/useNodesQuery';
 import { useAdmin } from '@/pg-ui/hooks/use-admin';
 import { ensurePgAdminI18n } from '@/pg-ui/i18n/admin-pages-bridge';
-import { canAccessRoute, hasPermission } from '@/pg-ui/utils/rbac';
+import { canAccessRoute } from '@/pg-ui/utils/rbac';
 import './AppSidebar.css';
 
-const SIDEBAR_COLLAPSED_KEY = 'isSidebarCollapsed';
 const LOGOUT_KEY = '__logout__';
 
 ensurePgAdminI18n();
@@ -60,19 +54,12 @@ type IconName =
   | 'outbound'
   | 'routing';
 
-type SubNavItem = {
-  key: string;
-  label: string;
-  dotColor: string;
-};
-
 type NavItem = {
   key: string;
   icon: IconName;
   title: string;
-  section: 'main' | 'workspace';
-  dot?: boolean;
-  children?: SubNavItem[];
+  dockLabel?: string;
+  inBottomDock?: boolean;
 };
 
 const iconByName: Record<IconName, ComponentType> = {
@@ -92,31 +79,19 @@ const iconByName: Record<IconName, ComponentType> = {
   routing: SwapOutlined,
 };
 
-function readCollapsed(): boolean {
-  try {
-    return JSON.parse(localStorage.getItem(SIDEBAR_COLLAPSED_KEY) || 'false');
-  } catch {
-    return false;
-  }
-}
-
 export default function AppSidebar() {
   const { t } = useTranslation();
   const { isDark, isUltra, toggleTheme, toggleUltra } = useTheme();
   const navigate = useNavigate();
-  const { pathname, hash, search } = useLocation();
-  const { allSetting } = useAllSettings();
+  const { pathname, search } = useLocation();
   const { nodes: sidebarNodes } = useNodesQuery();
   const { admin } = useAdmin();
-  const showSubFormats = !!(allSetting.subJsonEnable || allSetting.subClashEnable);
 
-  const [collapsed, setCollapsed] = useState<boolean>(() => readCollapsed());
   const [drawerOpen, setDrawerOpen] = useState(false);
-  const [searchQuery, setSearchQuery] = useState('');
-  const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const [moreOpen, setMoreOpen] = useState(false);
+  const [nodesPopOpen, setNodesPopOpen] = useState(false);
 
   const currentTheme: 'light' | 'dark' = isDark ? 'dark' : 'light';
-  const panelVersion = formatPanelVersion(window.X_UI_CUR_VER || '');
 
   const canShowMenuKey = useCallback(
     (key: string) => {
@@ -127,470 +102,260 @@ export default function AppSidebar() {
     [admin],
   );
 
-  const canReadSettings = !!admin && hasPermission(admin, 'settings', 'read');
-  const canReadGeneralSettings = !!admin && hasPermission(admin, 'settings', 'read_general');
-
-  const settingsChildren = useMemo<SubNavItem[]>(() => {
-    const children: SubNavItem[] = [];
-    if (canReadGeneralSettings) {
-      children.push({
-        key: '/settings#general',
-        label: t('pages.settings.panelSettings'),
-        dotColor: '#a3e635',
-      });
-    }
-    if (canReadSettings) {
-      children.push(
-        { key: '/settings#security', label: t('pages.settings.securitySettings'), dotColor: '#f59e0b' },
-        { key: '/settings#telegram', label: t('pages.settings.TGBotSettings'), dotColor: '#38bdf8' },
-        { key: '/settings#email', label: t('pages.settings.emailSettings'), dotColor: '#a78bfa' },
-        { key: '/settings#subscription', label: t('pages.settings.subSettings'), dotColor: '#fb7185' },
-      );
-      if (showSubFormats) {
-        children.push({
-          key: '/settings#subscription-formats',
-          label: 'Sub Formats',
-          dotColor: '#34d399',
-        });
-      }
-    }
-    return children;
-  }, [t, showSubFormats, canReadSettings, canReadGeneralSettings]);
-
-  const xrayChildren = useMemo<SubNavItem[]>(
+  const allNavItems = useMemo<NavItem[]>(
     () => [
-      { key: '/xray#basic', label: t('pages.xray.basicTemplate'), dotColor: '#a3e635' },
-      { key: '/xray#balancer', label: t('pages.xray.Balancers'), dotColor: '#f59e0b' },
-      { key: '/xray#dns', label: 'DNS', dotColor: '#38bdf8' },
-      { key: '/xray#advanced', label: t('pages.xray.advancedTemplate'), dotColor: '#a78bfa' },
+      { key: '/', icon: 'dashboard', title: t('menu.dashboard'), dockLabel: 'Overview', inBottomDock: true },
+      { key: '/inbounds', icon: 'inbound', title: t('menu.inbounds'), dockLabel: 'Inbounds', inBottomDock: true },
+      { key: '/clients', icon: 'team', title: t('menu.clients'), dockLabel: 'Clients', inBottomDock: true },
+      { key: '/nodes', icon: 'cluster', title: t('menu.nodes'), dockLabel: 'Nodes', inBottomDock: true },
+      { key: '/hosts', icon: 'hosts', title: t('menu.hosts', { defaultValue: 'Hosts' }), dockLabel: 'Hosts', inBottomDock: true },
+      { key: '/admins', icon: 'admins', title: t('admins.title', { defaultValue: 'Admins' }), dockLabel: 'Admins', inBottomDock: true },
+      { key: '/settings', icon: 'setting', title: t('menu.settings'), dockLabel: 'Settings', inBottomDock: true },
+      { key: '/groups', icon: 'groups', title: t('menu.groups') },
+      { key: '/admin-roles', icon: 'roles', title: t('adminRoles.title', { defaultValue: 'Admin Roles' }) },
+      { key: '/outbound', icon: 'outbound', title: t('menu.outbounds') },
+      { key: '/routing', icon: 'routing', title: t('menu.routing') },
+      { key: '/xray', icon: 'tool', title: t('menu.xray') },
+      { key: '/api-docs', icon: 'apidocs', title: t('menu.apiDocs') },
     ],
     [t],
   );
 
-  const nodeChildren = useMemo<SubNavItem[]>(() => {
-    const list: SubNavItem[] = [
-      { key: '/nodes', label: t('menu.nodes', { defaultValue: 'Manage Nodes' }), dotColor: '#a855f7' },
-      { key: '/inbounds?node=0', label: t('pages.inbounds.localPanel', { defaultValue: 'Local Panel' }), dotColor: '#38bdf8' },
-    ];
-    for (const n of sidebarNodes) {
-      if (!n.enable || n.id <= 0) continue;
-      const dotColor = n.status === 'online' ? '#4ade80' : '#f87171';
-      const nodeName = n.name || `#${n.id}`;
-      const label = n.latencyMs && n.latencyMs > 0 ? `${nodeName} (${n.latencyMs}ms)` : nodeName;
-      list.push({
-        key: `/inbounds?node=${n.id}`,
-        label,
-        dotColor,
-      });
-    }
-    return list;
-  }, [sidebarNodes, t]);
-
-  const allNavItems = useMemo<NavItem[]>(
-    () => [
-      { key: '/', icon: 'dashboard', title: t('menu.dashboard'), section: 'main' },
-      { key: '/inbounds', icon: 'inbound', title: t('menu.inbounds'), section: 'main' },
-      { key: '/clients', icon: 'team', title: t('menu.clients'), section: 'main' },
-      { key: '/groups', icon: 'groups', title: t('menu.groups'), section: 'main' },
-      {
-        key: '/nodes',
-        icon: 'cluster',
-        title: t('menu.nodes'),
-        section: 'main',
-        children: sidebarNodes.length > 0 ? nodeChildren : undefined,
-      },
-      { key: '/hosts', icon: 'hosts', title: t('menu.hosts', { defaultValue: 'Hosts' }), section: 'main', dot: true },
-      { key: '/admins', icon: 'admins', title: t('admins.title', { defaultValue: 'Admins' }), section: 'workspace' },
-      { key: '/admin-roles', icon: 'roles', title: t('adminRoles.title', { defaultValue: 'Admin Roles' }), section: 'workspace' },
-      { key: '/outbound', icon: 'outbound', title: t('menu.outbounds'), section: 'workspace' },
-      { key: '/routing', icon: 'routing', title: t('menu.routing'), section: 'workspace' },
-      { key: '/settings', icon: 'setting', title: t('menu.settings'), section: 'workspace', children: settingsChildren },
-      { key: '/xray', icon: 'tool', title: t('menu.xray'), section: 'workspace', children: xrayChildren },
-      { key: '/api-docs', icon: 'apidocs', title: t('menu.apiDocs'), section: 'workspace' },
-    ],
-    [t, settingsChildren, xrayChildren, nodeChildren, sidebarNodes.length],
-  );
-
-  const visibleNavItems = useMemo(
+  const visibleItems = useMemo(
     () => allNavItems.filter((item) => canShowMenuKey(item.key)),
     [allNavItems, canShowMenuKey],
   );
 
-  const filteredNavItems = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
-    if (!q) return visibleNavItems;
-    return visibleNavItems
-      .map((item) => {
-        const titleMatch = item.title.toLowerCase().includes(q);
-        if (item.children && item.children.length > 0) {
-          const matchedChildren = item.children.filter((c) => c.label.toLowerCase().includes(q));
-          if (titleMatch) return item;
-          if (matchedChildren.length > 0) return { ...item, children: matchedChildren };
-          return null;
-        }
-        return titleMatch ? item : null;
-      })
-      .filter((x): x is NavItem => x !== null);
-  }, [visibleNavItems, searchQuery]);
-
-  const mainItems = useMemo(
-    () => filteredNavItems.filter((item) => item.section === 'main'),
-    [filteredNavItems],
-  );
-  const workspaceItems = useMemo(
-    () => filteredNavItems.filter((item) => item.section === 'workspace'),
-    [filteredNavItems],
+  const railItems = useMemo(() => visibleItems.slice(0, 7), [visibleItems]);
+  const moreItems = useMemo(() => visibleItems.slice(7), [visibleItems]);
+  const bottomDockItems = useMemo(
+    () => visibleItems.filter((item) => item.inBottomDock),
+    [visibleItems],
   );
 
-  const settingsActive = pathname === '/settings';
-  const xrayActive = pathname === '/xray';
-  const nodesActive = pathname === '/nodes' || (pathname === '/inbounds' && search.includes('node='));
-  const selectedKey = settingsActive
-    ? `/settings${hash || '#general'}`
-    : xrayActive
-      ? `/xray${hash || '#basic'}`
-      : pathname === '/inbounds' && search.includes('node=')
-        ? `/inbounds${search}`
-        : pathname === ''
-          ? '/'
-          : pathname;
-
-  const openSubmenu = settingsActive ? '/settings' : xrayActive ? '/xray' : nodesActive ? '/nodes' : null;
-  const [openGroups, setOpenGroups] = useState<string[]>(() => (openSubmenu ? [openSubmenu] : []));
-
-  useEffect(() => {
-    if (openSubmenu) {
-      setOpenGroups((keys) => (keys.includes(openSubmenu) ? keys : [...keys, openSubmenu]));
-    }
-  }, [openSubmenu]);
-
-  useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
-        e.preventDefault();
-        if (collapsed) {
-          setCollapsed(false);
-          localStorage.setItem(SIDEBAR_COLLAPSED_KEY, 'false');
-        }
-        window.setTimeout(() => searchInputRef.current?.focus(), 60);
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [collapsed]);
-
-  const toggleCollapsed = useCallback(() => {
-    setCollapsed((prev) => {
-      const next = !prev;
-      localStorage.setItem(SIDEBAR_COLLAPSED_KEY, String(next));
-      return next;
-    });
-  }, []);
-
-  const toggleGroup = useCallback((key: string) => {
-    setOpenGroups((prev) => (prev.includes(key) ? prev.filter((k) => k !== key) : [...prev, key]));
-  }, []);
+  const activePath = pathname === '' ? '/' : pathname;
 
   const openLink = useCallback(
-    async (key: string, closeDrawer?: boolean) => {
+    async (key: string) => {
+      setMoreOpen(false);
+      setNodesPopOpen(false);
+      setDrawerOpen(false);
       if (key === LOGOUT_KEY) {
         await HttpUtil.post('/logout');
         window.location.href = window.X_UI_BASE_PATH || '/';
         return;
       }
       navigate(key);
-      if (closeDrawer) setDrawerOpen(false);
     },
     [navigate],
   );
 
   const onNightModeToggle = useCallback(() => {
-    pauseAnimationsUntilLeave('glass-night-toggle');
+    pauseAnimationsUntilLeave('aura-theme-btn');
     if (isUltra) toggleUltra();
     toggleTheme();
   }, [isUltra, toggleUltra, toggleTheme]);
 
-  const adminName = admin?.username || 'Admin';
-  const adminInitial = adminName.charAt(0).toUpperCase();
-  const adminSub = admin?.role?.name ? `@${admin.role.name}` : panelVersion || '@kashinet';
-
-  const renderNavItem = (item: NavItem, isCollapsedView: boolean, closeDrawer?: boolean) => {
-    const Icon = iconByName[item.icon];
-    const hasChildren = !!(item.children && item.children.length > 0);
-    const isGroupOpen = hasChildren && (openGroups.includes(item.key) || searchQuery.trim().length > 0);
-    const isActive = hasChildren
-      ? selectedKey.startsWith(`${item.key}#`) ||
-        selectedKey === item.key ||
-        (item.children?.some((c) => c.key === selectedKey) ?? false)
-      : selectedKey === item.key;
-
-    const handleRowClick = () => {
-      if (hasChildren) {
-        if (isCollapsedView) {
-          setCollapsed(false);
-          localStorage.setItem(SIDEBAR_COLLAPSED_KEY, 'false');
-          if (!openGroups.includes(item.key)) toggleGroup(item.key);
-        } else {
-          toggleGroup(item.key);
-        }
-      } else {
-        openLink(item.key, closeDrawer);
-      }
-    };
-
-    const buttonEl = (
+  const nodesPopoverContent = (
+    <div className="aura-pop-menu">
+      <div className="aura-pop-title">NODES</div>
       <button
         type="button"
-        className={`gs-item${isActive ? ' is-active' : ''}${isCollapsedView ? ' is-collapsed' : ''}`}
-        onClick={handleRowClick}
+        className={`aura-pop-item${activePath === '/nodes' ? ' is-active' : ''}`}
+        onClick={() => openLink('/nodes')}
       >
-        <span className="gs-item-icon">
-          <Icon />
-        </span>
-        {!isCollapsedView && <span className="gs-item-label">{item.title}</span>}
-        {!isCollapsedView && item.dot && <span className="gs-lime-dot" aria-hidden="true" />}
-        {isCollapsedView && item.dot && <span className="gs-lime-dot-mini" aria-hidden="true" />}
-        {!isCollapsedView && hasChildren && (
-          <span className={`gs-chevron${isGroupOpen ? ' is-open' : ''}`}>
-            <DownOutlined />
-          </span>
-        )}
+        <span className="aura-dot" style={{ background: '#a855f7' }} />
+        <span>Manage Nodes</span>
       </button>
-    );
-
-    return (
-      <div key={item.key} className="gs-nav-group">
-        {isCollapsedView ? (
-          <Tooltip
-            title={item.title}
-            placement="right"
-            rootClassName="gs-glass-tooltip"
-            mouseEnterDelay={0.08}
-          >
-            {buttonEl}
-          </Tooltip>
-        ) : (
-          buttonEl
-        )}
-
-        {!isCollapsedView && hasChildren && isGroupOpen && (
-          <div className="gs-tree">
-            {item.children!.map((child) => {
-              const childActive = selectedKey === child.key;
-              return (
-                <button
-                  key={child.key}
-                  type="button"
-                  className={`gs-tree-item${childActive ? ' is-active' : ''}`}
-                  onClick={() => openLink(child.key, closeDrawer)}
-                >
-                  <span
-                    className="gs-tree-dot"
-                    style={{ backgroundColor: child.dotColor }}
-                    aria-hidden="true"
-                  />
-                  <span className="gs-tree-label">{child.label}</span>
-                </button>
-              );
-            })}
-          </div>
-        )}
-      </div>
-    );
-  };
-
-  const renderSidebarBody = (isCollapsedView: boolean, isMobileDrawer?: boolean) => (
-    <div
-      className={`gs-shell${isCollapsedView ? ' is-collapsed' : ''}${isDark ? ' is-night' : ''}${isMobileDrawer ? ' is-drawer' : ''}`}
-    >
-      {!isMobileDrawer && (
-        <Tooltip
-          title={isCollapsedView ? 'Expand' : 'Collapse'}
-          placement="right"
-          rootClassName="gs-glass-tooltip"
-        >
-          <button
-            type="button"
-            className="gs-edge-toggle"
-            aria-label={isCollapsedView ? 'Expand sidebar' : 'Collapse sidebar'}
-            onClick={toggleCollapsed}
-          >
-            {isCollapsedView ? <RightOutlined /> : <LeftOutlined />}
-          </button>
-        </Tooltip>
-      )}
-
-      {/* Header */}
-      <div className="gs-header">
-        <div className="gs-brand-badge" aria-hidden="true">
-          <ThunderboltFilled />
-        </div>
-        {!isCollapsedView && (
-          <div className="gs-brand-copy">
-            <span className="gs-brand-title">KASHINET</span>
-            <span className="gs-brand-sub">Proxy Workspace</span>
-          </div>
-        )}
-        {isMobileDrawer && (
-          <button
-            type="button"
-            className="gs-drawer-close"
-            aria-label={t('close')}
-            onClick={() => setDrawerOpen(false)}
-          >
-            <CloseOutlined />
-          </button>
-        )}
-      </div>
-
-      {/* Search */}
-      <div className="gs-search-wrap">
-        {isCollapsedView ? (
-          <Tooltip title="Search (⌘K)" placement="right" rootClassName="gs-glass-tooltip">
+      <button
+        type="button"
+        className={`aura-pop-item${activePath === '/inbounds' && search === '?node=0' ? ' is-active' : ''}`}
+        onClick={() => openLink('/inbounds?node=0')}
+      >
+        <span className="aura-dot" style={{ background: '#38bdf8' }} />
+        <span>Local Panel</span>
+      </button>
+      {sidebarNodes
+        .filter((n) => n.enable && n.id > 0)
+        .map((n) => {
+          const nodeName = n.name || `#${n.id}`;
+          const key = `/inbounds?node=${n.id}`;
+          const isAct = activePath === '/inbounds' && search === `?node=${n.id}`;
+          return (
             <button
+              key={n.id}
               type="button"
-              className="gs-search-collapsed-btn"
-              aria-label="Search"
-              onClick={() => {
-                setCollapsed(false);
-                localStorage.setItem(SIDEBAR_COLLAPSED_KEY, 'false');
-                window.setTimeout(() => searchInputRef.current?.focus(), 80);
-              }}
+              className={`aura-pop-item${isAct ? ' is-active' : ''}`}
+              onClick={() => openLink(key)}
             >
-              <SearchOutlined />
+              <span
+                className="aura-dot"
+                style={{ background: n.status === 'online' ? '#4ade80' : '#f87171' }}
+              />
+              <span>
+                {n.latencyMs && n.latencyMs > 0 ? `${nodeName} (${n.latencyMs}ms)` : nodeName}
+              </span>
             </button>
-          </Tooltip>
-        ) : (
-          <div className="gs-search-box">
-            <SearchOutlined className="gs-search-icon" />
-            <input
-              ref={isMobileDrawer ? undefined : searchInputRef}
-              type="text"
-              className="gs-search-input"
-              placeholder="Search menu..."
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Escape') setSearchQuery('');
-              }}
-            />
-            {searchQuery ? (
-              <button
-                type="button"
-                className="gs-search-clear"
-                aria-label="Clear search"
-                onClick={() => setSearchQuery('')}
-              >
-                <CloseOutlined />
-              </button>
-            ) : (
-              <kbd className="gs-kbd">⌘K</kbd>
-            )}
-          </div>
-        )}
-      </div>
+          );
+        })}
+    </div>
+  );
 
-      {/* Scrollable Nav */}
-      <div className="gs-scroll">
-        {mainItems.length > 0 && (
-          <div className="gs-section">
-            {!isCollapsedView && <div className="gs-section-label">MAIN</div>}
-            {mainItems.map((item) => renderNavItem(item, isCollapsedView, isMobileDrawer))}
-          </div>
-        )}
-
-        {mainItems.length > 0 && workspaceItems.length > 0 && <div className="gs-divider" />}
-
-        {workspaceItems.length > 0 && (
-          <div className="gs-section">
-            {!isCollapsedView && <div className="gs-section-label">WORKSPACE</div>}
-            {workspaceItems.map((item) => renderNavItem(item, isCollapsedView, isMobileDrawer))}
-          </div>
-        )}
-      </div>
-
-      {/* Footer: Night Mode Switch + Profile Pill */}
-      <div className="gs-footer">
-        <div className="gs-divider" />
-
-        {isCollapsedView ? (
-          <Tooltip
-            title={isDark ? 'Night mode: ON' : 'Night mode: OFF'}
-            placement="right"
-            rootClassName="gs-glass-tooltip"
-          >
-            <button
-              id="glass-night-toggle"
-              type="button"
-              className={`gs-item is-collapsed${isDark ? ' is-night-btn' : ''}`}
-              aria-label="Toggle night mode"
-              onClick={onNightModeToggle}
-            >
-              <span className="gs-item-icon">{isDark ? <MoonOutlined /> : <SunOutlined />}</span>
-            </button>
-          </Tooltip>
-        ) : (
+  const morePopoverContent = (
+    <div className="aura-pop-menu">
+      <div className="aura-pop-title">MORE TOOLS</div>
+      {moreItems.map((item) => {
+        const Icon = iconByName[item.icon];
+        const isAct = activePath === item.key;
+        return (
           <button
-            id="glass-night-toggle"
+            key={item.key}
             type="button"
-            className="gs-night-row"
-            onClick={onNightModeToggle}
+            className={`aura-pop-item${isAct ? ' is-active' : ''}`}
+            onClick={() => openLink(item.key)}
           >
-            <span className="gs-night-left">
-              <span className="gs-item-icon">{isDark ? <MoonOutlined /> : <SunOutlined />}</span>
-              <span className="gs-item-label">Night mode</span>
-            </span>
-            <span className={`gs-switch${isDark ? ' is-on' : ''}`} aria-hidden="true">
-              <span className="gs-switch-thumb" />
-            </span>
+            <Icon />
+            <span>{item.title}</span>
           </button>
-        )}
-
-        <div className={`gs-profile${isCollapsedView ? ' is-collapsed' : ''}`}>
-          <Tooltip
-            title={isCollapsedView ? `${adminName} — ${t('logout')}` : undefined}
-            placement="right"
-            rootClassName="gs-glass-tooltip"
-          >
-            <div
-              className="gs-avatar"
-              onClick={isCollapsedView ? () => openLink(LOGOUT_KEY, isMobileDrawer) : undefined}
-              role={isCollapsedView ? 'button' : undefined}
-              tabIndex={isCollapsedView ? 0 : undefined}
-            >
-              <span>{adminInitial}</span>
-              <span className="gs-online-dot" aria-hidden="true" />
-            </div>
-          </Tooltip>
-          {!isCollapsedView && (
-            <>
-              <div className="gs-profile-meta">
-                <span className="gs-profile-name">{adminName}</span>
-                <span className="gs-profile-sub">{adminSub}</span>
-              </div>
-              <Tooltip title={t('logout')} placement="top" rootClassName="gs-glass-tooltip">
-                <button
-                  type="button"
-                  className="gs-logout-btn"
-                  aria-label={t('logout')}
-                  onClick={() => openLink(LOGOUT_KEY, isMobileDrawer)}
-                >
-                  <LogoutOutlined />
-                </button>
-              </Tooltip>
-            </>
-          )}
-        </div>
-      </div>
+        );
+      })}
+      <div className="aura-pop-divider" />
+      <button
+        type="button"
+        className="aura-pop-item is-danger"
+        onClick={() => openLink(LOGOUT_KEY)}
+      >
+        <LogoutOutlined />
+        <span>{t('logout')}</span>
+      </button>
     </div>
   );
 
   return (
-    <div className={`ant-sidebar gs-sidebar-host${collapsed ? ' is-collapsed' : ''}`}>
-      <aside className={`gs-desktop-aside${collapsed ? ' is-collapsed' : ''}`}>
-        {renderSidebarBody(collapsed, false)}
+    <div className={`ant-sidebar aura-nav-host${isDark ? ' is-dark' : ' is-light'}`}>
+      {/* 1. LEFT VERTICAL FLOATING GLASS ICON CAPSULE DOCK (Glassy Dashboard V2) */}
+      <aside className="aura-left-rail-wrap">
+        <nav className="aura-left-rail" aria-label="Main navigation">
+          <Tooltip title="KashiNet Panel" placement="right" rootClassName="gs-glass-tooltip">
+            <button
+              type="button"
+              className="aura-brand-dot"
+              onClick={() => openLink('/')}
+              aria-label="KashiNet Home"
+            >
+              <ThunderboltFilled />
+            </button>
+          </Tooltip>
+
+          <div className="aura-rail-items">
+            {railItems.map((item) => {
+              const Icon = iconByName[item.icon];
+              const isActive =
+                item.key === '/'
+                  ? activePath === '/'
+                  : activePath === item.key ||
+                    (item.key === '/nodes' && activePath === '/inbounds' && search.includes('node='));
+
+              if (item.key === '/nodes' && sidebarNodes.length > 0) {
+                return (
+                  <Popover
+                    key={item.key}
+                    open={nodesPopOpen}
+                    onOpenChange={setNodesPopOpen}
+                    content={nodesPopoverContent}
+                    placement="right"
+                    trigger="click"
+                    rootClassName="aura-glass-popover"
+                  >
+                    <Tooltip title={item.title} placement="right" rootClassName="gs-glass-tooltip">
+                      <button
+                        type="button"
+                        className={`aura-rail-btn${isActive ? ' is-active' : ''}`}
+                        aria-label={item.title}
+                      >
+                        <Icon />
+                      </button>
+                    </Tooltip>
+                  </Popover>
+                );
+              }
+
+              return (
+                <Tooltip
+                  key={item.key}
+                  title={item.title}
+                  placement="right"
+                  rootClassName="gs-glass-tooltip"
+                >
+                  <button
+                    type="button"
+                    className={`aura-rail-btn${isActive ? ' is-active' : ''}`}
+                    aria-label={item.title}
+                    onClick={() => openLink(item.key)}
+                  >
+                    <Icon />
+                  </button>
+                </Tooltip>
+              );
+            })}
+          </div>
+
+          <Popover
+            open={moreOpen}
+            onOpenChange={setMoreOpen}
+            content={morePopoverContent}
+            placement="rightBottom"
+            trigger="click"
+            rootClassName="aura-glass-popover"
+          >
+            <Tooltip title="More & Logout" placement="right" rootClassName="gs-glass-tooltip">
+              <button
+                type="button"
+                className={`aura-rail-btn aura-rail-chevron${moreOpen ? ' is-open' : ''}`}
+                aria-label="More menu items"
+              >
+                <DownOutlined />
+              </button>
+            </Tooltip>
+          </Popover>
+        </nav>
       </aside>
 
+      {/* 2. BOTTOM CENTERED FLOATING HORIZONTAL GLASS PILL DOCK */}
+      <div className="aura-bottom-dock-wrap">
+        <nav className="aura-bottom-dock" aria-label="Quick navigation">
+          {bottomDockItems.map((item) => {
+            const isActive = item.key === '/' ? activePath === '/' : activePath === item.key;
+            return (
+              <button
+                key={item.key}
+                type="button"
+                className={`aura-dock-tab${isActive ? ' is-active' : ''}`}
+                onClick={() => openLink(item.key)}
+              >
+                {item.dockLabel || item.title}
+              </button>
+            );
+          })}
+          <Tooltip
+            title={isDark ? 'Switch to Light' : 'Switch to Dark'}
+            placement="top"
+            rootClassName="gs-glass-tooltip"
+          >
+            <button
+              id="aura-theme-btn"
+              type="button"
+              className="aura-dock-util"
+              aria-label="Toggle theme"
+              onClick={onNightModeToggle}
+            >
+              {isDark ? <SunOutlined /> : <MoonOutlined />}
+            </button>
+          </Tooltip>
+        </nav>
+      </div>
+
+      {/* 3. MOBILE FLOATING GLASS DRAWER */}
       <Drawer
         placement="left"
         closable={false}
@@ -604,7 +369,49 @@ export default function AppSidebar() {
         }}
         onClose={() => setDrawerOpen(false)}
       >
-        {renderSidebarBody(false, true)}
+        <div className={`aura-mobile-glass${isDark ? ' is-dark' : ''}`}>
+          <div className="aura-mobile-head">
+            <div className="aura-mobile-brand">
+              <span className="aura-brand-dot">
+                <ThunderboltFilled />
+              </span>
+              <span>KASHINET</span>
+            </div>
+            <button
+              type="button"
+              className="aura-mobile-close"
+              aria-label={t('close')}
+              onClick={() => setDrawerOpen(false)}
+            >
+              <CloseOutlined />
+            </button>
+          </div>
+          <div className="aura-mobile-list">
+            {visibleItems.map((item) => {
+              const Icon = iconByName[item.icon];
+              const isActive = item.key === '/' ? activePath === '/' : activePath === item.key;
+              return (
+                <button
+                  key={item.key}
+                  type="button"
+                  className={`aura-mobile-item${isActive ? ' is-active' : ''}`}
+                  onClick={() => openLink(item.key)}
+                >
+                  <Icon />
+                  <span>{item.title}</span>
+                </button>
+              );
+            })}
+          </div>
+          <button
+            type="button"
+            className="aura-mobile-item is-danger"
+            onClick={() => openLink(LOGOUT_KEY)}
+          >
+            <LogoutOutlined />
+            <span>{t('logout')}</span>
+          </button>
+        </div>
       </Drawer>
 
       {!drawerOpen && (

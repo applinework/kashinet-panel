@@ -327,21 +327,31 @@
   }
 }
 
-/* Subtle Minimal Snowfall Layer */
-.login-snow-layer {
-  position: fixed;
+/* Localized Mini Snowfall Confined Strictly to KASHINET Brand Box */
+.kashinet-snow-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 18px 14px 4px;
+  overflow: hidden;
+  border-radius: 12px;
+}
+
+.kashinet-local-snow {
+  position: absolute;
   inset: 0;
-  z-index: 1;
   pointer-events: none;
   overflow: hidden;
+  z-index: 2;
 }
 
 .login-snowflake {
   position: absolute;
-  top: -12px;
+  top: -6px;
   border-radius: 50%;
-  background: radial-gradient(circle, rgba(255, 255, 255, 0.95) 0%, rgba(224, 242, 254, 0.55) 70%, transparent 100%);
-  box-shadow: 0 0 6px rgba(255, 255, 255, 0.45);
+  background: radial-gradient(circle, rgba(255, 255, 255, 0.96) 0%, rgba(224, 242, 254, 0.6) 70%, transparent 100%);
+  box-shadow: 0 0 4px rgba(255, 255, 255, 0.55);
   animation-name: login-snow-fall;
   animation-timing-function: linear;
   animation-iteration-count: infinite;
@@ -350,30 +360,26 @@
 
 @keyframes login-snow-fall {
   0% {
-    transform: translate3d(0, -10px, 0);
+    transform: translate3d(0, -4px, 0);
+    opacity: 0;
   }
-  50% {
-    transform: translate3d(var(--snow-drift, 16px), 52vh, 0);
+  15% {
+    opacity: 0.9;
+  }
+  80% {
+    opacity: 0.75;
   }
   100% {
-    transform: translate3d(0, 106vh, 0);
+    transform: translate3d(var(--snow-drift, 6px), 44px, 0);
+    opacity: 0;
   }
-}
-
-/* Soft Frosted Snow Cap Resting on KASHINET Title */
-.kashinet-snow-wrap {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  padding-top: 6px;
 }
 
 .kashinet-snow-cap {
   position: absolute;
-  top: 2px;
-  left: 6%;
-  right: 6%;
+  top: 15px;
+  left: 14px;
+  right: 14px;
   height: 7px;
   border-radius: 9999px 9999px 4px 4px;
   background: linear-gradient(
@@ -384,6 +390,7 @@
   );
   filter: drop-shadow(0 2px 6px rgba(224, 242, 254, 0.45));
   pointer-events: none;
+  z-index: 1;
   clip-path: polygon(
     0% 75%, 8% 30%, 18% 52%, 29% 18%, 42% 48%, 55% 15%,
     68% 45%, 80% 22%, 91% 46%, 100% 72%, 100% 100%, 0% 100%

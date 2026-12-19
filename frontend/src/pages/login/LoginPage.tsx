@@ -33,14 +33,14 @@ import './LoginPage.css';
 
 const HEADLINE_INTERVAL_MS = 2800;
 
-const SNOW_FLAKES = Array.from({ length: 24 }, (_, i) => ({
+const SNOW_FLAKES = Array.from({ length: 14 }, (_, i) => ({
   id: i,
-  left: ((i * 37 + 11) % 96) + 2,
-  size: 2.5 + (i % 4) * 1.1,
-  duration: 9 + (i % 6) * 2.2,
-  delay: -((i * 1.7) % 12),
-  drift: ((i % 2 === 0 ? 1 : -1) * (12 + (i % 5) * 6)),
-  opacity: 0.35 + (i % 4) * 0.14,
+  left: ((i * 29 + 7) % 88) + 6,
+  size: 2 + (i % 3) * 0.8,
+  duration: 2.8 + (i % 4) * 0.9,
+  delay: -((i * 0.6) % 3.5),
+  drift: ((i % 2 === 0 ? 1 : -1) * (4 + (i % 3) * 3)),
+  opacity: 0.45 + (i % 3) * 0.18,
 }));
 
 type LoginForm = LoginFormValues;
@@ -141,23 +141,6 @@ export default function LoginPage() {
       {messageContextHolder}
       <Layout className={pageClass}>
         <CrimsonEyeBackground />
-        <div className="login-snow-layer" aria-hidden="true">
-          {SNOW_FLAKES.map((f) => (
-            <span
-              key={f.id}
-              className="login-snowflake"
-              style={{
-                left: `${f.left}%`,
-                width: `${f.size}px`,
-                height: `${f.size}px`,
-                opacity: f.opacity,
-                animationDuration: `${f.duration}s`,
-                animationDelay: `${f.delay}s`,
-                ['--snow-drift' as string]: `${f.drift}px`,
-              }}
-            />
-          ))}
-        </div>
         <Layout.Content className="login-content">
           <div className="login-toolbar">
             <Button
@@ -205,6 +188,23 @@ export default function LoginPage() {
               <div className="login-card minimal-card">
                 <div className="brand minimal-stagger-1">
                   <div className="kashinet-snow-wrap">
+                    <div className="kashinet-local-snow" aria-hidden="true">
+                      {SNOW_FLAKES.map((f) => (
+                        <span
+                          key={f.id}
+                          className="login-snowflake"
+                          style={{
+                            left: `${f.left}%`,
+                            width: `${f.size}px`,
+                            height: `${f.size}px`,
+                            opacity: f.opacity,
+                            animationDuration: `${f.duration}s`,
+                            animationDelay: `${f.delay}s`,
+                            ['--snow-drift' as string]: `${f.drift}px`,
+                          }}
+                        />
+                      ))}
+                    </div>
                     <span className="kashinet-snow-cap" aria-hidden="true" />
                     <span className="brand-name kashinet-animated">KASHINET</span>
                   </div>
