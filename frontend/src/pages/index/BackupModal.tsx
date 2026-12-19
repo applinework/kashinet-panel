@@ -86,6 +86,18 @@ export default function BackupModal({ open, basePath: _basePath, onClose, onBusy
           <Button type="primary" aria-label={t('pages.index.exportDatabase')} onClick={exportDb} icon={<DownloadOutlined />} />
         </div>
 
+        {!isPostgres && (
+          <div className="backup-item">
+            <div className="backup-meta">
+              <div className="backup-title">Import 3x-ui (Sanaei) Backup (.db)</div>
+              <div className="backup-description">
+                Import a standard 3x-ui (MHSanaei) x-ui.db backup — auto-migrates inbounds &amp; clients cleanly on restart.
+              </div>
+            </div>
+            <Button aria-label="Import 3x-ui Backup" onClick={importDb} icon={<UploadOutlined />} />
+          </div>
+        )}
+
         {isPostgres && (
           <div className="backup-item">
             <div className="backup-meta">
