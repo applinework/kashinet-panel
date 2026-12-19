@@ -90,6 +90,7 @@ export default function AppSidebar() {
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
   const [nodesPopOpen, setNodesPopOpen] = useState(false);
+  const [settingsPopOpen, setSettingsPopOpen] = useState(false);
 
   const currentTheme: 'light' | 'dark' = isDark ? 'dark' : 'light';
 
@@ -138,6 +139,7 @@ export default function AppSidebar() {
     async (key: string) => {
       setMoreOpen(false);
       setNodesPopOpen(false);
+      setSettingsPopOpen(false);
       setDrawerOpen(false);
       if (key === LOGOUT_KEY) {
         await HttpUtil.post('/logout');
@@ -200,6 +202,30 @@ export default function AppSidebar() {
     </div>
   );
 
+  const settingsPopoverContent = (
+    <div className="aura-pop-menu">
+      <div className="aura-pop-title">PANEL SETTINGS</div>
+      {[
+        { key: '/settings#general', label: t('pages.settings.panelSettings', { defaultValue: 'General' }), dot: '#a3e635' },
+        { key: '/settings#security', label: t('pages.settings.securitySettings', { defaultValue: 'Security / Authentication' }), dot: '#f59e0b' },
+        { key: '/settings#telegram', label: t('pages.settings.TGBotSettings', { defaultValue: 'Telegram Bot' }), dot: '#38bdf8' },
+        { key: '/settings#email', label: t('pages.settings.emailSettings', { defaultValue: 'Email / SMTP' }), dot: '#a78bfa' },
+        { key: '/settings#subscription', label: t('pages.settings.subSettings', { defaultValue: 'Subscription' }), dot: '#fb7185' },
+        { key: '/settings#subscription-formats', label: 'Sub Formats', dot: '#34d399' },
+      ].map((s) => (
+        <button
+          key={s.key}
+          type="button"
+          className="aura-pop-item"
+          onClick={() => openLink(s.key)}
+        >
+          <span className="aura-dot" style={{ background: s.dot }} />
+          <span>{s.label}</span>
+        </button>
+      ))}
+    </div>
+  );
+
   const morePopoverContent = (
     <div className="aura-pop-menu">
       <div className="aura-pop-title">MORE TOOLS</div>
@@ -249,6 +275,27 @@ export default function AppSidebar() {
                   open={nodesPopOpen}
                   onOpenChange={setNodesPopOpen}
                   content={nodesPopoverContent}
+                  placement="bottom"
+                  trigger="click"
+                  rootClassName="aura-glass-popover"
+                >
+                  <button
+                    type="button"
+                    className={`aura-dock-tab${isActive ? ' is-active' : ''}`}
+                  >
+                    {item.dockLabel || item.title}
+                  </button>
+                </Popover>
+              );
+            }
+
+            if (item.key === '/settings') {
+              return (
+                <Popover
+                  key={item.key}
+                  open={settingsPopOpen}
+                  onOpenChange={setSettingsPopOpen}
+                  content={settingsPopoverContent}
                   placement="bottom"
                   trigger="click"
                   rootClassName="aura-glass-popover"
