@@ -126,7 +126,6 @@ export default function AppSidebar() {
     [allNavItems, canShowMenuKey],
   );
 
-  const railItems = useMemo(() => visibleItems.slice(0, 7), [visibleItems]);
   const moreItems = useMemo(() => visibleItems.slice(7), [visibleItems]);
   const bottomDockItems = useMemo(
     () => visibleItems.filter((item) => item.inBottomDock),
@@ -233,99 +232,37 @@ export default function AppSidebar() {
 
   return (
     <div className={`ant-sidebar aura-nav-host${isDark ? ' is-dark' : ' is-light'}`}>
-      {/* 1. LEFT VERTICAL FLOATING GLASS ICON CAPSULE DOCK (Glassy Dashboard V2) */}
-      <aside className="aura-left-rail-wrap">
-        <nav className="aura-left-rail" aria-label="Main navigation">
-          <Tooltip title="KashiNet Panel" placement="right" rootClassName="gs-glass-tooltip">
-            <button
-              type="button"
-              className="aura-brand-dot"
-              onClick={() => openLink('/')}
-              aria-label="KashiNet Home"
-            >
-              <ThunderboltFilled />
-            </button>
-          </Tooltip>
+      {/* 1. TOP-CENTERED FLOATING HORIZONTAL GLASS PILL DOCK */}
+      <div className="aura-bottom-dock-wrap">
+        <nav className="aura-bottom-dock" aria-label="Main navigation">
+          {bottomDockItems.map((item) => {
+            const isActive =
+              item.key === '/'
+                ? activePath === '/'
+                : activePath === item.key ||
+                  (item.key === '/nodes' && activePath === '/inbounds' && search.includes('node='));
 
-          <div className="aura-rail-items">
-            {railItems.map((item) => {
-              const Icon = iconByName[item.icon];
-              const isActive =
-                item.key === '/'
-                  ? activePath === '/'
-                  : activePath === item.key ||
-                    (item.key === '/nodes' && activePath === '/inbounds' && search.includes('node='));
-
-              if (item.key === '/nodes' && sidebarNodes.length > 0) {
-                return (
-                  <Popover
-                    key={item.key}
-                    open={nodesPopOpen}
-                    onOpenChange={setNodesPopOpen}
-                    content={nodesPopoverContent}
-                    placement="right"
-                    trigger="click"
-                    rootClassName="aura-glass-popover"
-                  >
-                    <Tooltip title={item.title} placement="right" rootClassName="gs-glass-tooltip">
-                      <button
-                        type="button"
-                        className={`aura-rail-btn${isActive ? ' is-active' : ''}`}
-                        aria-label={item.title}
-                      >
-                        <Icon />
-                      </button>
-                    </Tooltip>
-                  </Popover>
-                );
-              }
-
+            if (item.key === '/nodes' && sidebarNodes.length > 0) {
               return (
-                <Tooltip
+                <Popover
                   key={item.key}
-                  title={item.title}
-                  placement="right"
-                  rootClassName="gs-glass-tooltip"
+                  open={nodesPopOpen}
+                  onOpenChange={setNodesPopOpen}
+                  content={nodesPopoverContent}
+                  placement="bottom"
+                  trigger="click"
+                  rootClassName="aura-glass-popover"
                 >
                   <button
                     type="button"
-                    className={`aura-rail-btn${isActive ? ' is-active' : ''}`}
-                    aria-label={item.title}
-                    onClick={() => openLink(item.key)}
+                    className={`aura-dock-tab${isActive ? ' is-active' : ''}`}
                   >
-                    <Icon />
+                    {item.dockLabel || item.title}
                   </button>
-                </Tooltip>
+                </Popover>
               );
-            })}
-          </div>
+            }
 
-          <Popover
-            open={moreOpen}
-            onOpenChange={setMoreOpen}
-            content={morePopoverContent}
-            placement="rightBottom"
-            trigger="click"
-            rootClassName="aura-glass-popover"
-          >
-            <Tooltip title="More & Logout" placement="right" rootClassName="gs-glass-tooltip">
-              <button
-                type="button"
-                className={`aura-rail-btn aura-rail-chevron${moreOpen ? ' is-open' : ''}`}
-                aria-label="More menu items"
-              >
-                <DownOutlined />
-              </button>
-            </Tooltip>
-          </Popover>
-        </nav>
-      </aside>
-
-      {/* 2. BOTTOM CENTERED FLOATING HORIZONTAL GLASS PILL DOCK */}
-      <div className="aura-bottom-dock-wrap">
-        <nav className="aura-bottom-dock" aria-label="Quick navigation">
-          {bottomDockItems.map((item) => {
-            const isActive = item.key === '/' ? activePath === '/' : activePath === item.key;
             return (
               <button
                 key={item.key}
@@ -337,9 +274,29 @@ export default function AppSidebar() {
               </button>
             );
           })}
+
+          <Popover
+            open={moreOpen}
+            onOpenChange={setMoreOpen}
+            content={morePopoverContent}
+            placement="bottomRight"
+            trigger="click"
+            rootClassName="aura-glass-popover"
+          >
+            <Tooltip title="More & Logout" placement="bottom" rootClassName="gs-glass-tooltip">
+              <button
+                type="button"
+                className={`aura-dock-util${moreOpen ? ' is-open' : ''}`}
+                aria-label="More menu items"
+              >
+                <DownOutlined />
+              </button>
+            </Tooltip>
+          </Popover>
+
           <Tooltip
             title={isDark ? 'Switch to Light' : 'Switch to Dark'}
-            placement="top"
+            placement="bottom"
             rootClassName="gs-glass-tooltip"
           >
             <button
