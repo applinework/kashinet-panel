@@ -402,7 +402,10 @@ export default function ClientsPage() {
     setTablePageSize(pageSize > 0 ? pageSize : DISABLED_PAGE_SIZE);
   }, [pageSize]);
 
-  const onlineSet = useMemo(() => new Set(onlines || []), [onlines]);
+  const onlineSet = useMemo(
+    () => new Set((onlines || []).map((e) => String(e || '').trim().toLowerCase())),
+    [onlines],
+  );
   const inboundsById = useMemo(() => {
     const out: Record<number, InboundOption> = {};
     for (const ib of inbounds) out[ib.id] = ib;
@@ -450,7 +453,10 @@ export default function ClientsPage() {
     return labels;
   }, [ownerOptions]);
 
-  const isOnline = useCallback((email: string) => !!email && onlineSet.has(email), [onlineSet]);
+  const isOnline = useCallback(
+    (email: string) => !!email && onlineSet.has(email.trim().toLowerCase()),
+    [onlineSet],
+  );
 
   function inboundLabel(id: number) {
     const ib = inboundsById[id];
