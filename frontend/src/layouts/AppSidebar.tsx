@@ -1,6 +1,6 @@
 import { useCallback, useMemo, useState } from 'react';
 import type { ComponentType } from 'react';
-import { useLocation, useNavigate } from 'react-router-dom';
+import { useLocation, useNavigate } from 'react-router';
 import { useTranslation } from 'react-i18next';
 import { Drawer, Popover, Tooltip } from 'antd';
 import {
@@ -68,9 +68,9 @@ const iconByName: Record<IconName, ComponentType> = {
   routing: SwapOutlined,
 };
 
-export default function AppSidebar() {
+export default function AppSidebar(_props: { confirmLeave?: unknown } = {}) {
   const { t } = useTranslation();
-  const { isDark, isUltra, toggleTheme, toggleUltra } = useTheme();
+  const { isDark, cycleTheme } = useTheme();
   const navigate = useNavigate();
   const { pathname, search } = useLocation();
   const { nodes: sidebarNodes } = useNodesQuery();
@@ -119,9 +119,8 @@ export default function AppSidebar() {
 
   const onNightModeToggle = useCallback(() => {
     pauseAnimationsUntilLeave('aura-theme-btn');
-    if (isUltra) toggleUltra();
-    toggleTheme();
-  }, [isUltra, toggleUltra, toggleTheme]);
+    cycleTheme();
+  }, [cycleTheme]);
 
   const nodesPopoverContent = (
     <div className="aura-pop-menu">

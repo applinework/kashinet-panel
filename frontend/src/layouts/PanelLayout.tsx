@@ -1,7 +1,7 @@
 import { useCallback, useMemo, useState } from 'react';
 import { ConfigProvider, Dropdown, Layout } from 'antd';
 import type { MenuProps } from 'antd';
-import { Outlet, useLocation } from 'react-router-dom';
+import { Outlet, useLocation } from 'react-router';
 import {
   BellOutlined,
   GlobalOutlined,
@@ -33,7 +33,7 @@ const ROUTE_TITLES: Record<string, string> = {
 export default function PanelLayout() {
   useWebSocketBridge();
   usePageTitle();
-  const { isDark, isUltra, toggleTheme, toggleUltra, antdThemeConfig } = useTheme();
+  const { isDark, cycleTheme, antdThemeConfig } = useTheme();
   const { pathname } = useLocation();
   const [lang, setLang] = useState<string>(() => LanguageManager.getLanguage());
   const [wiping, setWiping] = useState(false);
@@ -66,10 +66,9 @@ export default function PanelLayout() {
   const handleThemeToggle = useCallback(() => {
     setWiping(true);
     pauseAnimationsUntilLeave('orb-theme-btn');
-    if (isUltra) toggleUltra();
-    toggleTheme();
+    cycleTheme();
     window.setTimeout(() => setWiping(false), 520);
-  }, [isUltra, toggleUltra, toggleTheme]);
+  }, [cycleTheme]);
 
   const pageTitle = ROUTE_TITLES[pathname] || 'KashiNet';
 
