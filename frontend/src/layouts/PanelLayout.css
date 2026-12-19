@@ -1,0 +1,246 @@
+/* ==========================================================================
+   KashiNet Panel — Multi-Theme Orbix Bento Shell & Top Header Bar
+   Dark Mode: Gunmetal-Slate (#23262E canvas, #272A33 header, #2D313C cards)
+   Light Mode: Soft Lavender-White (#F5F6FA canvas, #FFFFFF cards)
+   Primary Accent: Electric Violet / Magenta-Purple (#A83AF3 -> #D946EF)
+   ========================================================================== */
+
+.orb-shell {
+  min-height: 100vh;
+  flex-direction: row !important;
+  position: relative;
+  transition: background-color 0.38s ease, color 0.3s ease;
+}
+
+.orb-shell.is-dark {
+  --orb-canvas: #23262e;
+  --orb-surface: #272a33;
+  --orb-card: #2d313c;
+  --orb-card-hover: #333846;
+  --orb-border: rgba(255, 255, 255, 0.07);
+  --orb-border-strong: rgba(255, 255, 255, 0.13);
+  --orb-text: #f8fafc;
+  --orb-text-muted: #94a3b8;
+  --orb-accent: #a83af3;
+  --orb-accent-2: #d946ef;
+  --orb-teal: #2dd4bf;
+  --orb-shadow: 0 10px 30px rgba(0, 0, 0, 0.28);
+  background: radial-gradient(circle at 85% 10%, rgba(168, 58, 243, 0.08), transparent 42%), var(--orb-canvas) !important;
+}
+
+.orb-shell.is-light {
+  --orb-canvas: #f5f6fa;
+  --orb-surface: #f7f8fc;
+  --orb-card: #ffffff;
+  --orb-card-hover: #fafbff;
+  --orb-border: rgba(15, 23, 42, 0.07);
+  --orb-border-strong: rgba(168, 58, 243, 0.22);
+  --orb-text: #18181b;
+  --orb-text-muted: #64748b;
+  --orb-accent: #9333ea;
+  --orb-accent-2: #c026d3;
+  --orb-teal: #14b8a6;
+  --orb-shadow: 0 10px 32px rgba(100, 116, 139, 0.09);
+  background: linear-gradient(135deg, #f3eefc 0%, #f5f6fa 45%, #eef2fc 100%) !important;
+}
+
+.orb-main-col {
+  min-width: 0;
+  flex: 1 1 auto !important;
+  background: transparent !important;
+  display: flex;
+  flex-direction: column;
+}
+
+/* Top Header Bar */
+.orb-topbar {
+  position: sticky;
+  top: 0;
+  z-index: 30;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  height: 58px;
+  padding: 0 22px;
+  margin: 10px 14px 4px 10px;
+  border-radius: 16px;
+  background: var(--orb-surface);
+  border: 1px solid var(--orb-border);
+  box-shadow: var(--orb-shadow);
+  -webkit-backdrop-filter: blur(18px);
+  backdrop-filter: blur(18px);
+}
+
+.orb-topbar-left,
+.orb-topbar-right {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.orb-page-pill {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--orb-text);
+  padding: 5px 12px;
+  border-radius: 10px;
+  background: var(--orb-card);
+  border: 1px solid var(--orb-border);
+}
+
+.orb-pill-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 11px;
+  border-radius: 10px;
+  border: 1px solid var(--orb-border);
+  background: var(--orb-card);
+  color: var(--orb-text);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: border-color 0.2s ease, transform 0.16s ease;
+}
+
+.orb-pill-btn:hover {
+  border-color: var(--orb-accent);
+  transform: translateY(-1px);
+}
+
+.orb-pill-icon {
+  color: var(--orb-accent);
+  font-size: 13px;
+}
+
+.orb-icon-btn {
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  border: 1px solid var(--orb-border);
+  background: var(--orb-card);
+  color: var(--orb-text);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 15px;
+  cursor: pointer;
+  transition: border-color 0.2s ease, color 0.2s ease, transform 0.18s ease, box-shadow 0.2s ease;
+}
+
+.orb-icon-btn:hover {
+  border-color: var(--orb-accent);
+  color: var(--orb-accent);
+  transform: translateY(-1px);
+  box-shadow: 0 4px 14px rgba(168, 58, 243, 0.22);
+}
+
+.orb-bell-wrap {
+  position: relative;
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  border: 1px solid var(--orb-border);
+  background: var(--orb-card);
+  color: var(--orb-text-muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 15px;
+}
+
+.orb-bell-badge {
+  position: absolute;
+  top: 6px;
+  right: 7px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: linear-gradient(135deg, #a83af3, #d946ef);
+  box-shadow: 0 0 8px rgba(217, 70, 239, 0.75);
+}
+
+.orb-user-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  padding: 3px 4px 3px 12px;
+  border-radius: 9999px;
+  background: var(--orb-card);
+  border: 1px solid var(--orb-border);
+}
+
+.orb-user-name {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--orb-text);
+  max-width: 120px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.orb-user-avatar {
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  background: linear-gradient(135deg, #a83af3 0%, #d946ef 100%);
+  color: #ffffff;
+  font-size: 12px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: 0 0 0 2px rgba(168, 58, 243, 0.35);
+}
+
+.orb-lang-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.orb-outlet-wrap {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding-bottom: 16px;
+}
+
+/* Diagonal Top-Right -> Bottom-Left Theme Wipe Animation (Reel Signature) */
+.orb-theme-wipe {
+  position: fixed;
+  inset: 0;
+  z-index: 9999;
+  pointer-events: none;
+  background: linear-gradient(225deg, rgba(168, 58, 243, 0.24) 0%, rgba(217, 70, 239, 0.14) 50%, transparent 100%);
+  animation: orb-diagonal-wipe 0.52s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+@keyframes orb-diagonal-wipe {
+  0% {
+    clip-path: polygon(100% 0, 100% 0, 100% 0, 100% 0);
+    opacity: 0.9;
+  }
+  55% {
+    clip-path: polygon(100% 0, -20% 0, 0 120%, 100% 100%);
+    opacity: 0.5;
+  }
+  100% {
+    clip-path: polygon(100% 0, -20% 0, 0 120%, 100% 100%);
+    opacity: 0;
+  }
+}
+
+@media (max-width: 768px) {
+  .orb-topbar {
+    margin: 10px 10px 4px 60px;
+    padding: 0 12px;
+    height: 50px;
+  }
+
+  .orb-user-name {
+    display: none;
+  }
+}
