@@ -1,8 +1,10 @@
 package controller
 
 import (
+	"database/sql"
 	"fmt"
 	"net/http"
+	"os"
 	"regexp"
 	"slices"
 	"strconv"
@@ -54,6 +56,7 @@ func (a *ServerController) initRouter(g *gin.RouterGroup) {
 	g.GET("/getUpdateStatus", a.getUpdateStatus)
 	g.GET("/getConfigJson", a.getConfigJson)
 	g.GET("/getDb", a.getDb)
+	g.GET("/getSanaeiDb", a.getSanaeiDb)
 	g.GET("/getMigration", a.getMigration)
 	g.GET("/getNewUUID", a.getNewUUID)
 	g.GET("/getWebCertFiles", a.getWebCertFiles)
@@ -356,6 +359,44 @@ func (a *ServerController) getDb(c *gin.Context) {
 	c.Header("Content-Type", "application/octet-stream")
 	c.Header("Content-Disposition", "attachment; filename="+filename)
 	_, _ = c.Writer.Write(db)
+}
+
+// getSanaeiDb exports a clean SQLite backup compatible with standard MHSanaei 3x-ui
+// (strips reseller-only admin_roles table and sub-admins on a temp copy; never touches live DB).
+func (a *ServerController) getSanaeiDb(c *gin.Context) {
+	raw, err := a.serverService.GetDb()
+	if err != nil {
+		jsonMsg(c, I18nWeb(c, "pages.index.getDatabaseError"), err)
+		return
+	}
+	tmp, err := os.CreateTemp("", "x-ui-sanaei-*.db")
+	if err != nil {
+		jsonMsg(c, I18nWeb(c, "pages.index.getDatabaseError"), err)
+		return
+	}
+	tmpPath := tmp.Name()
+	defer os.Remove(tmpPath)
+	if _, err := tmp.Write(raw); err != nil {
+		_ = tmp.Close()
+		jsonMsg(c, I18nWeb(c, "pages.index.getDatabaseError"), err)
+		return
+	}
+	_ = tmp.Close()
+
+	if sqlDB, err := sql.Open("sqlite3", tmpPath); err == nil {
+		_, _ = sqlDB.Exec("DELETE FROM users WHERE id != (SELECT MIN(id) FROM users)")
+		_, _ = sqlDB.Exec("DROP TABLE IF EXISTS admin_roles")
+		_, _ = sqlDB.Exec("VACUUM")
+		_ = sqlDB.Close()
+	}
+
+	cleaned, err := os.ReadFile(tmpPath)
+	if err != nil {
+		cleaned = raw
+	}
+	c.Header("Content-Type", "application/octet-stream")
+	c.Header("Content-Disposition", "attachment; filename=x-ui-sanaei.db")
+	_, _ = c.Writer.Write(cleaned)
 }
 
 // getMigration downloads a cross-engine migration file: a .dump on SQLite or a

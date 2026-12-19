@@ -25,6 +25,10 @@ export default function BackupModal({ open, basePath: _basePath, onClose, onBusy
     window.location.href = (window.X_UI_BASE_PATH || '') + 'panel/api/server/getDb';
   }
 
+  function exportSanaeiDb() {
+    window.location.href = (window.X_UI_BASE_PATH || '') + 'panel/api/server/getSanaeiDb';
+  }
+
   function exportMigration() {
     window.location.href = (window.X_UI_BASE_PATH || '') + 'panel/api/server/getMigration';
   }
@@ -78,13 +82,25 @@ export default function BackupModal({ open, basePath: _basePath, onClose, onBusy
       <div className="backup-list">
         <div className="backup-item">
           <div className="backup-meta">
-            <div className="backup-title">{t('pages.index.exportDatabase')}</div>
+            <div className="backup-title">{t('pages.index.exportDatabase')} (Reseller Panel)</div>
             <div className="backup-description">
-              {isPostgres ? t('pages.index.exportDatabasePgDesc') : t('pages.index.exportDatabaseDesc')}
+              {isPostgres ? t('pages.index.exportDatabasePgDesc') : 'Full backup including all Admins, Roles, Nodes, Inbounds & Clients.'}
             </div>
           </div>
           <Button type="primary" aria-label={t('pages.index.exportDatabase')} onClick={exportDb} icon={<DownloadOutlined />} />
         </div>
+
+        {!isPostgres && (
+          <div className="backup-item">
+            <div className="backup-meta">
+              <div className="backup-title">Export for Standard 3x-ui (Sanaei)</div>
+              <div className="backup-description">
+                Clean x-ui-sanaei.db backup (Owner + Inbounds + Clients + Traffic) ready to restore directly on standard 3x-ui.
+              </div>
+            </div>
+            <Button aria-label="Export for Standard 3x-ui" onClick={exportSanaeiDb} icon={<DownloadOutlined />} />
+          </div>
+        )}
 
         {!isPostgres && (
           <div className="backup-item">
