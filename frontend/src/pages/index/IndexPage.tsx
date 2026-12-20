@@ -1,58 +1,37 @@
 import { lazy, useCallback, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { Button, ConfigProvider, Layout, Modal, Result, Spin, message } from 'antd';
 import {
-  Button,
-  ConfigProvider,
-  Layout,
-  message,
-  Modal,
-  Result,
-  Spin,
-  Tooltip,
-} from 'antd';
-import {
-  AreaChartOutlined,
-  ArrowDownOutlined,
-  ArrowUpOutlined,
-  BarsOutlined,
-  CalendarOutlined,
-  CloudDownloadOutlined,
-  CloudServerOutlined,
-  CloudUploadOutlined,
-  ControlOutlined,
   CopyOutlined,
+  CloudDownloadOutlined,
+  DashboardOutlined,
   DatabaseOutlined,
-  DesktopOutlined,
-  EyeInvisibleOutlined,
-  EyeOutlined,
-  ForkOutlined,
-  GlobalOutlined,
-  PoweroffOutlined,
-  QuestionCircleOutlined,
-  ReloadOutlined,
+  HddOutlined,
   SwapOutlined,
-  ThunderboltFilled,
-  ToolOutlined,
 } from '@ant-design/icons';
 
+import { HttpUtil, CPUFormatter, SizeFormatter, ClipboardManager, FileManager } from '@/utils';
 import {
-  ClipboardManager,
-  CPUFormatter,
-  FileManager,
-  HttpUtil,
-  SizeFormatter,
-  TimeFormatter,
-} from '@/utils';
-import { formatPanelVersion } from '@/lib/panel-version';
+  USAGE_CRIT_COLOR,
+  USAGE_CRIT_PERCENT,
+  USAGE_WARN_COLOR,
+  USAGE_WARN_PERCENT,
+} from '@/models/status';
 import { useTheme } from '@/hooks/useTheme';
 import { useStatusQuery } from '@/api/queries/useStatusQuery';
 import { useMediaQuery } from '@/hooks/useMediaQuery';
-import { useAdmin } from '@/pg-ui/hooks/use-admin';
+import AppSidebar from '@/layouts/AppSidebar';
 import { LazyMount } from '@/components/utility';
+import SponsorSlot from '@/components/sponsor/SponsorSlot';
 import { setMessageInstance } from '@/utils/messageBus';
+import OverviewActionBar from './OverviewActionBar';
+import VitalTile from './VitalTile';
+import ThroughputCard from './ThroughputCard';
+import ConnectionsCard from './ConnectionsCard';
+import SystemStrip from './SystemStrip';
+import { mean, peak, useOverviewHistory } from './useOverviewHistory';
+import type { OverviewRange } from './OverviewRangeSelect';
 import type { PanelUpdateInfo } from './PanelUpdateModal';
-import './IndexPage.css';
-
 const JsonEditor = lazy(() => import('@/components/form/JsonEditor'));
 const PanelUpdateModal = lazy(() => import('./PanelUpdateModal'));
 const LogModal = lazy(() => import('./LogModal'));
@@ -60,14 +39,24 @@ const BackupModal = lazy(() => import('./BackupModal'));
 const SystemHistoryModal = lazy(() => import('./SystemHistoryModal'));
 const XrayMetricsModal = lazy(() => import('./XrayMetricsModal'));
 const XrayLogModal = lazy(() => import('./XrayLogModal'));
+const AmneziaWGLogModal = lazy(() => import('./AmneziaWGLogModal'));
 const VersionModal = lazy(() => import('./VersionModal'));
+import './IndexPage.css';
+
+function metricFoot(label: string, value: string) {
+  return (
+    <>
+      <span>{label}</span>
+      <bdi>{value}</bdi>
+    </>
+  );
+}
 
 export default function IndexPage() {
   const { t } = useTranslation();
   const { isDark, isUltra, antdThemeConfig } = useTheme();
   const { status, fetched, fetchError, refresh } = useStatusQuery();
   const { isMobile } = useMediaQuery();
-  const { admin } = useAdmin();
   const [messageApi, messageContextHolder] = message.useMessage();
   useEffect(() => {
     setMessageInstance(messageApi);
@@ -90,11 +79,15 @@ export default function IndexPage() {
   const [sysHistoryOpen, setSysHistoryOpen] = useState(false);
   const [xrayMetricsOpen, setXrayMetricsOpen] = useState(false);
   const [xrayLogsOpen, setXrayLogsOpen] = useState(false);
+  const [amneziawgLogsOpen, setAmneziawgLogsOpen] = useState(false);
   const [versionOpen, setVersionOpen] = useState(false);
   const [configTextOpen, setConfigTextOpen] = useState(false);
   const [configText, setConfigText] = useState('');
   const [loading, setLoading] = useState(false);
   const [loadingTip, setLoadingTip] = useState(t('loading'));
+
+  const [historyRange, setHistoryRange] = useState<OverviewRange>(2);
+  const history = useOverviewHistory(status, fetched && !fetchError, historyRange);
 
   useEffect(() => {
     HttpUtil.post<{ accessLogEnable?: boolean; devChannelEnable?: boolean }>(
@@ -111,7 +104,7 @@ export default function IndexPage() {
   }, []);
 
   const displayVersion = useMemo(
-    () => window.X_UI_CUR_VER || panelUpdateInfo.currentVersion || '1.5.3',
+    () => window.X_UI_CUR_VER || panelUpdateInfo.currentVersion || '?',
     [panelUpdateInfo.currentVersion],
   );
 
@@ -121,23 +114,13 @@ export default function IndexPage() {
   }, []);
 
   const stopXray = useCallback(async () => {
-    setLoading(true);
-    try {
-      await HttpUtil.post('/panel/api/server/stopXrayService');
-      await refresh();
-    } finally {
-      setLoading(false);
-    }
+    await HttpUtil.post('/panel/api/server/stopXrayService');
+    await refresh();
   }, [refresh]);
 
   const restartXray = useCallback(async () => {
-    setLoading(true);
-    try {
-      await HttpUtil.post('/panel/api/server/restartXrayService');
-      await refresh();
-    } finally {
-      setLoading(false);
-    }
+    await HttpUtil.post('/panel/api/server/restartXrayService');
+    await refresh();
   }, [refresh]);
 
   async function handleChannelChange(dev: boolean) {
@@ -162,408 +145,214 @@ export default function IndexPage() {
 
   async function copyConfig() {
     const ok = await ClipboardManager.copyText(configText || '');
-    if (ok) messageApi.success('Copied');
+    if (ok) messageApi.success(t('copied'));
   }
 
   function downloadConfig() {
     FileManager.downloadTextFile(configText, 'config.json');
   }
 
-  const adminName = admin?.username || 'Admin';
-  const xrayState = status.xray.state;
-  const isXrayRunning = xrayState === 'running';
-  const xrayStateLabel =
-    xrayState === 'running'
-      ? t('pages.index.xrayStatusRunning')
-      : xrayState === 'stop'
-        ? t('pages.index.xrayStatusStop')
-        : t('pages.index.xrayStatusError');
+  const pageClass = `index-page ${isDark ? 'is-dark' : ''} ${isUltra ? 'is-ultra' : ''}`.trim();
+  const totalDisk = status.disk.total;
+  const freeDisk = Math.max(0, totalDisk - status.disk.current);
 
-  const cpuPct = Math.min(100, Math.max(0, Math.round(status.cpu.percent)));
-  const memPct = Math.min(100, Math.max(0, Math.round(status.mem.percent)));
-  const swapPct = Math.min(100, Math.max(0, Math.round(status.swap.percent)));
-  const diskPct = Math.min(100, Math.max(0, Math.round(status.disk.percent)));
-
-  const pageClass = `index-page orb-dashboard ${isDark ? 'is-dark' : 'is-light'} ${isUltra ? 'is-ultra' : ''}`.trim();
+  const health = useMemo(() => {
+    const items = [
+      { name: t('pages.index.cpu'), value: status.cpu.percent },
+      { name: t('pages.index.memory'), value: status.mem.percent },
+      { name: t('pages.index.swap'), value: status.swap.percent },
+      { name: t('pages.index.storage'), value: status.disk.percent },
+    ];
+    const list = (xs: typeof items) => xs.map((i) => `${i.name} ${i.value.toFixed(0)}%`).join(', ');
+    const crit = items.filter((i) => i.value >= USAGE_CRIT_PERCENT);
+    if (crit.length)
+      return {
+        text: t('pages.index.healthCritical', { list: list(crit) }),
+        color: USAGE_CRIT_COLOR,
+      };
+    const warm = items.filter((i) => i.value >= USAGE_WARN_PERCENT);
+    if (warm.length)
+      return { text: t('pages.index.healthWarm', { list: list(warm) }), color: USAGE_WARN_COLOR };
+    return null;
+  }, [status, t]);
 
   return (
     <ConfigProvider theme={antdThemeConfig}>
       {messageContextHolder}
       <Layout className={pageClass}>
-        <Layout.Content className="orb-dash-content">
-          <Spin
-            spinning={loading || !fetched}
-            delay={200}
-            description={loading ? loadingTip : t('loading')}
-            size="large"
-          >
-            {!fetched ? (
-              <div className="loading-spacer" />
-            ) : fetchError ? (
-              <Result
-                status="error"
-                title={t('somethingWentWrong')}
-                subTitle={fetchError}
-                extra={
-                  <Button type="primary" onClick={refresh}>
-                    {t('refresh')}
-                  </Button>
-                }
-              />
-            ) : (
-              <div className="orb-bento-root">
-                {/* Greeting & Uptime Filter Row */}
-                <div className="orb-greeting-row orb-anim-1">
-                  <h1 className="orb-greeting">
-                    <span className="orb-greeting-strong">Welcome, </span>
-                    <span className="orb-greeting-muted">{adminName}</span>
-                  </h1>
+        <AppSidebar />
 
-                  <div className="orb-greeting-pills">
-                    <div className="orb-date-pill" title="OS Uptime">
-                      <CalendarOutlined className="orb-date-icon" />
-                      <span>OS: {TimeFormatter.formatSecond(status.uptime)}</span>
+        <Layout className="content-shell">
+          <Layout.Content className="content-area">
+            <Spin
+              aria-live="off"
+              spinning={loading || !fetched}
+              delay={200}
+              description={loading ? loadingTip : t('loading')}
+              size="large"
+            >
+              {!fetched ? (
+                <div className="loading-spacer" />
+              ) : fetchError ? (
+                <Result
+                  status="error"
+                  title={t('somethingWentWrong')}
+                  subTitle={fetchError}
+                  extra={
+                    <Button type="primary" onClick={refresh}>
+                      {t('refresh')}
+                    </Button>
+                  }
+                />
+              ) : (
+                <div className="ov-page">
+                  <OverviewActionBar
+                    status={status}
+                    isMobile={isMobile}
+                    accessLogEnable={accessLogEnable}
+                    panelVersion={displayVersion}
+                    latestVersion={panelUpdateInfo.latestVersion}
+                    updateAvailable={panelUpdateInfo.updateAvailable}
+                    onStopXray={stopXray}
+                    onRestartXray={restartXray}
+                    onOpenLogs={() => setLogsOpen(true)}
+                    onOpenXrayLogs={() => setXrayLogsOpen(true)}
+                    onOpenAmneziaWGLogs={() => setAmneziawgLogsOpen(true)}
+                    onOpenConfig={openConfig}
+                    onOpenBackup={() => setBackupOpen(true)}
+                    onOpenSystemHistory={() => setSysHistoryOpen(true)}
+                    onOpenXrayMetrics={() => setXrayMetricsOpen(true)}
+                    onOpenPanelUpdate={() => setPanelUpdateOpen(true)}
+                    onOpenVersionSwitch={() => setVersionOpen(true)}
+                  />
+
+                  <SponsorSlot slot="dashboard" />
+
+                  {health && (
+                    <div className="ov-health" style={{ color: health.color }}>
+                      <span className="ov-health-mark" />
+                      {health.text}
                     </div>
+                  )}
+
+                  <hr className="ov-rule" />
+
+                  <div className="ov-vitals">
+                    <VitalTile
+                      icon={<DashboardOutlined aria-hidden />}
+                      label={t('pages.index.cpu')}
+                      available={status.metricAvailable('cpu')}
+                      percent={status.cpu.percent}
+                      statusColor={status.cpu.color}
+                      detail={
+                        status.resourceScope === 'container'
+                          ? `${status.logicalPro} vCPU`
+                          : `${CPUFormatter.cpuCoreFormat(status.cpuCores)} / ${status.logicalPro}T · ${CPUFormatter.cpuSpeedFormat(status.cpuSpeedMhz)}`
+                      }
+                      footLeft={metricFoot(
+                        t('pages.index.avg'),
+                        `${mean(history.series.cpu).toFixed(0)}%`,
+                      )}
+                      footRight={metricFoot(
+                        t('pages.index.peak'),
+                        `${peak(history.series.cpu).toFixed(0)}%`,
+                      )}
+                      data={history.series.cpu}
+                      isMobile={isMobile}
+                      range={historyRange}
+                      onRangeChange={setHistoryRange}
+                    />
+                    <VitalTile
+                      icon={<DatabaseOutlined aria-hidden />}
+                      label={t('pages.index.memory')}
+                      percent={status.mem.percent}
+                      statusColor={status.mem.color}
+                      detail={`${SizeFormatter.sizeFormat(status.mem.current)} / ${SizeFormatter.sizeFormat(status.mem.total)}`}
+                      footLeft={metricFoot(
+                        t('pages.index.avg'),
+                        `${mean(history.series.mem).toFixed(0)}%`,
+                      )}
+                      footRight={metricFoot(
+                        t('pages.index.peak'),
+                        `${peak(history.series.mem).toFixed(0)}%`,
+                      )}
+                      data={history.series.mem}
+                      isMobile={isMobile}
+                      range={historyRange}
+                      onRangeChange={setHistoryRange}
+                    />
+                    <VitalTile
+                      icon={<SwapOutlined aria-hidden />}
+                      label={t('pages.index.swap')}
+                      available={status.metricAvailable('swap')}
+                      percent={status.swap.percent}
+                      statusColor={status.swap.color}
+                      detail={`${SizeFormatter.sizeFormat(status.swap.current)} / ${SizeFormatter.sizeFormat(status.swap.total)}`}
+                      footLeft={metricFoot(
+                        t('pages.index.avg'),
+                        `${mean(history.series.swap).toFixed(1)}%`,
+                      )}
+                      footRight={metricFoot(
+                        t('pages.index.peak'),
+                        `${peak(history.series.swap).toFixed(0)}%`,
+                      )}
+                      data={history.series.swap}
+                      isMobile={isMobile}
+                      range={historyRange}
+                      onRangeChange={setHistoryRange}
+                    />
+                    <VitalTile
+                      icon={<HddOutlined aria-hidden />}
+                      label={t('pages.index.storage')}
+                      percent={status.disk.percent}
+                      statusColor={status.disk.color}
+                      detail={`${SizeFormatter.sizeFormat(status.disk.current)} / ${SizeFormatter.sizeFormat(totalDisk)}`}
+                      footLeft={metricFoot(
+                        t('pages.index.free'),
+                        SizeFormatter.sizeFormat(freeDisk),
+                      )}
+                      footRight={metricFoot(
+                        t('pages.index.avg'),
+                        `${mean(history.series.diskUsage).toFixed(1)}%`,
+                      )}
+                      data={history.series.diskUsage}
+                      isMobile={isMobile}
+                      range={historyRange}
+                      onRangeChange={setHistoryRange}
+                    />
                   </div>
-                </div>
 
-                {/* Main Bento Grid */}
-                <div className="orb-bento-grid">
-                  {/* LEFT COLUMN: Glowing Xray Emblem & 4 Resource Tile Progress Bars */}
-                  <section className="orb-card orb-rank-card orb-anim-2">
-                    <div className="orb-rank-top">
-                      <span className="orb-card-eyebrow">SYSTEM HEALTH</span>
-                      <Tooltip
-                        title={
-                          <div>
-                            <div>
-                              <b>{t('pages.index.logicalProcessors')}:</b> {status.logicalPro}
-                            </div>
-                            <div>
-                              <b>{t('pages.index.frequency')}:</b>{' '}
-                              {CPUFormatter.cpuSpeedFormat(status.cpuSpeedMhz)}
-                            </div>
-                          </div>
-                        }
-                      >
-                        <span className="orb-help-dot">
-                          <QuestionCircleOutlined />
-                        </span>
-                      </Tooltip>
-                    </div>
-
-                    {/* Glowing Central Rank Emblem */}
-                    <div className="orb-emblem-block">
-                      <div className={`orb-emblem-ring${isXrayRunning ? ' is-running' : ' is-stopped'}`}>
-                        <div className="orb-emblem-spin" aria-hidden="true" />
-                        <div className="orb-emblem-core">
-                          <ThunderboltFilled />
-                        </div>
-                        <span className="orb-emblem-ribbon">{xrayStateLabel}</span>
-                      </div>
-
-                      <div className="orb-emblem-title">
-                        <span>Xray Core: </span>
-                        <b>v{status.xray.version || 'Unknown'}</b>
-                      </div>
-                      <div className="orb-emblem-next">
-                        Panel: <span>{formatPanelVersion(displayVersion)}</span>
-                      </div>
-                    </div>
-
-                    {/* 4 Full-Width Tile Progress Bars */}
-                    <div className="orb-tiles">
-                      <div className="orb-tile">
-                        <div
-                          className="orb-tile-fill orb-fill-violet"
-                          style={{ width: `${cpuPct}%` }}
-                        />
-                        <div className="orb-tile-body">
-                          <div className="orb-tile-icon orb-ico-violet">
-                            <DesktopOutlined />
-                          </div>
-                          <div className="orb-tile-copy">
-                            <span className="orb-tile-title">{t('pages.index.cpu')}</span>
-                            <span className="orb-tile-sub">
-                              {CPUFormatter.cpuCoreFormat(status.cpuCores)}
-                            </span>
-                          </div>
-                          <span className="orb-tile-pct">{cpuPct}%</span>
-                        </div>
-                      </div>
-
-                      <div className="orb-tile">
-                        <div
-                          className="orb-tile-fill orb-fill-magenta"
-                          style={{ width: `${memPct}%` }}
-                        />
-                        <div className="orb-tile-body">
-                          <div className="orb-tile-icon orb-ico-magenta">
-                            <DatabaseOutlined />
-                          </div>
-                          <div className="orb-tile-copy">
-                            <span className="orb-tile-title">{t('pages.index.memory')}</span>
-                            <span className="orb-tile-sub">
-                              {SizeFormatter.sizeFormat(status.mem.current)} /{' '}
-                              {SizeFormatter.sizeFormat(status.mem.total)}
-                            </span>
-                          </div>
-                          <span className="orb-tile-pct">{memPct}%</span>
-                        </div>
-                      </div>
-
-                      <div className="orb-tile">
-                        <div
-                          className="orb-tile-fill orb-fill-cyan"
-                          style={{ width: `${swapPct}%` }}
-                        />
-                        <div className="orb-tile-body">
-                          <div className="orb-tile-icon orb-ico-cyan">
-                            <SwapOutlined />
-                          </div>
-                          <div className="orb-tile-copy">
-                            <span className="orb-tile-title">{t('pages.index.swap')}</span>
-                            <span className="orb-tile-sub">
-                              {SizeFormatter.sizeFormat(status.swap.current)} /{' '}
-                              {SizeFormatter.sizeFormat(status.swap.total)}
-                            </span>
-                          </div>
-                          <span className="orb-tile-pct">{swapPct}%</span>
-                        </div>
-                      </div>
-
-                      <div className="orb-tile">
-                        <div
-                          className="orb-tile-fill orb-fill-teal"
-                          style={{ width: `${diskPct}%` }}
-                        />
-                        <div className="orb-tile-body">
-                          <div className="orb-tile-icon orb-ico-teal">
-                            <CloudServerOutlined />
-                          </div>
-                          <div className="orb-tile-copy">
-                            <span className="orb-tile-title">{t('pages.index.storage')}</span>
-                            <span className="orb-tile-sub">
-                              {SizeFormatter.sizeFormat(status.disk.current)} /{' '}
-                              {SizeFormatter.sizeFormat(status.disk.total)}
-                            </span>
-                          </div>
-                          <span className="orb-tile-pct">{diskPct}%</span>
-                        </div>
-                      </div>
-                    </div>
-                  </section>
-
-                  {/* RIGHT COLUMN: 3 Stacked Tiers */}
-                  <div className="orb-right-stack">
-                    {/* Tier 1: 3 Equal KPI Stat Cards */}
-                    <div className="orb-kpi-row orb-anim-3">
-                      <div className="orb-card orb-kpi-card">
-                        <div className="orb-kpi-head">
-                          <span className="orb-kpi-label">{t('pages.index.sent')}</span>
-                          <CloudUploadOutlined className="orb-kpi-ico orb-c-violet" />
-                        </div>
-                        <div className="orb-kpi-value">
-                          {SizeFormatter.sizeFormat(status.netTraffic.sent)}
-                        </div>
-                        <div className="orb-kpi-sub">
-                          <ArrowUpOutlined /> {SizeFormatter.sizeFormat(status.netIO.up)}/s
-                        </div>
-                      </div>
-
-                      <div className="orb-card orb-kpi-card">
-                        <div className="orb-kpi-head">
-                          <span className="orb-kpi-label">{t('pages.index.received')}</span>
-                          <CloudDownloadOutlined className="orb-kpi-ico orb-c-teal" />
-                        </div>
-                        <div className="orb-kpi-value">
-                          {SizeFormatter.sizeFormat(status.netTraffic.recv)}
-                        </div>
-                        <div className="orb-kpi-sub">
-                          <ArrowDownOutlined /> {SizeFormatter.sizeFormat(status.netIO.down)}/s
-                        </div>
-                      </div>
-
-                      <div className="orb-card orb-kpi-card">
-                        <div className="orb-kpi-head">
-                          <span className="orb-kpi-label">{t('pages.index.connectionCount')}</span>
-                          <SwapOutlined className="orb-kpi-ico orb-c-cyan" />
-                        </div>
-                        <div className="orb-kpi-value">
-                          {status.tcpCount + status.udpCount}
-                        </div>
-                        <div className="orb-kpi-sub">
-                          TCP {status.tcpCount} • UDP {status.udpCount}
-                        </div>
-                      </div>
-                    </div>
-
-                    {/* Tier 2: Full-Width 3D Cosmic Hero Banner */}
-                    <div className="orb-hero-banner orb-anim-4">
-                      <div className="orb-hero-orb orb-hero-orb-1" aria-hidden="true" />
-                      <div className="orb-hero-orb orb-hero-orb-2" aria-hidden="true" />
-                      <div className="orb-hero-ring" aria-hidden="true" />
-
-                      <div className="orb-hero-top">
-                        <div>
-                          <div className="orb-hero-tag">KASHINET CORE ENGINE</div>
-                          <h2 className="orb-hero-title">
-                            Xray Uptime: {TimeFormatter.formatSecond(status.appStats.uptime)}
-                          </h2>
-                          <div className="orb-hero-ip-row">
-                            <GlobalOutlined />
-                            <span className={showIp ? 'orb-ip-clear' : 'orb-ip-blur'}>
-                              {status.publicIP.ipv4 || 'N/A'}
-                              {status.publicIP.ipv6 && status.publicIP.ipv6 !== 'N/A'
-                                ? ` • ${status.publicIP.ipv6}`
-                                : ''}
-                            </span>
-                            <button
-                              type="button"
-                              className="orb-ip-eye"
-                              aria-label={t('pages.index.toggleIpVisibility')}
-                              onClick={() => setShowIp((v) => !v)}
-                            >
-                              {showIp ? <EyeOutlined /> : <EyeInvisibleOutlined />}
-                            </button>
-                          </div>
-                        </div>
-                      </div>
-
-                      <div className="orb-hero-actions">
-                        <button type="button" className="orb-glass-btn" onClick={restartXray}>
-                          <ReloadOutlined />
-                          <span>{t('restart')}</span>
-                        </button>
-                        <button type="button" className="orb-glass-btn" onClick={stopXray}>
-                          <PoweroffOutlined />
-                          <span>{t('stop')}</span>
-                        </button>
-                        <button
-                          type="button"
-                          className="orb-glass-btn"
-                          onClick={() => setVersionOpen(true)}
-                        >
-                          <ToolOutlined />
-                          <span>v{status.xray.version || 'Xray'}</span>
-                        </button>
-                        <button
-                          type="button"
-                          className="orb-glass-btn orb-glass-btn-accent"
-                          onClick={() => setBackupOpen(true)}
-                        >
-                          <CloudServerOutlined />
-                          <span>{t('pages.index.backupTitle')}</span>
-                        </button>
-                      </div>
-                    </div>
-
-                    {/* Tier 3: Quick Telemetry & Tools List Card */}
-                    <div className="orb-card orb-events-card orb-anim-5">
-                      <div className="orb-events-head">
-                        <span className="orb-card-eyebrow">TELEMETRY & MANAGEMENT</span>
-                        <span className="orb-events-meta">
-                          <ForkOutlined /> {status.appStats.threads} Threads •{' '}
-                          {SizeFormatter.sizeFormat(status.appStats.mem)}
-                        </span>
-                      </div>
-
-                      <div className="orb-event-list">
-                        <div className="orb-event-row">
-                          <div className="orb-event-left">
-                            <span className="orb-event-dot orb-dot-violet" />
-                            <div>
-                              <div className="orb-event-title">{t('pages.index.charts')}</div>
-                              <div className="orb-event-sub">
-                                {t('pages.index.systemHistoryTitle')} &{' '}
-                                {t('pages.index.xrayMetricsTitle')}
-                              </div>
-                            </div>
-                          </div>
-                          <div className="orb-event-btns">
-                            <button
-                              type="button"
-                              className="orb-mini-btn"
-                              onClick={() => setSysHistoryOpen(true)}
-                            >
-                              <AreaChartOutlined /> History
-                            </button>
-                            <button
-                              type="button"
-                              className="orb-mini-btn"
-                              onClick={() => setXrayMetricsOpen(true)}
-                            >
-                              <AreaChartOutlined /> Metrics
-                            </button>
-                          </div>
-                        </div>
-
-                        <div className="orb-event-row">
-                          <div className="orb-event-left">
-                            <span className="orb-event-dot orb-dot-teal" />
-                            <div>
-                              <div className="orb-event-title">
-                                {t('pages.index.logs')} & {t('pages.index.config')}
-                              </div>
-                              <div className="orb-event-sub">
-                                Live panel logs, Xray access logs & JSON config inspector
-                              </div>
-                            </div>
-                          </div>
-                          <div className="orb-event-btns">
-                            <button
-                              type="button"
-                              className="orb-mini-btn"
-                              onClick={() => setLogsOpen(true)}
-                            >
-                              <BarsOutlined /> Logs
-                            </button>
-                            {accessLogEnable && (
-                              <button
-                                type="button"
-                                className="orb-mini-btn"
-                                onClick={() => setXrayLogsOpen(true)}
-                              >
-                                <BarsOutlined /> Xray
-                              </button>
-                            )}
-                            <button type="button" className="orb-mini-btn" onClick={openConfig}>
-                              <ControlOutlined /> Config
-                            </button>
-                          </div>
-                        </div>
-
-                        <div className="orb-event-row">
-                          <div className="orb-event-left">
-                            <span className="orb-event-dot orb-dot-magenta" />
-                            <div>
-                              <div className="orb-event-title">KashiNet Panel</div>
-                              <div className="orb-event-sub">
-                                Current version {formatPanelVersion(displayVersion)}
-                                {panelUpdateInfo.updateAvailable
-                                  ? ` • Update available (${formatPanelVersion(panelUpdateInfo.latestVersion)})`
-                                  : ' • Up to date'}
-                              </div>
-                            </div>
-                          </div>
-                          <div className="orb-event-btns">
-                            <button
-                              type="button"
-                              className="orb-mini-btn"
-                              onClick={() => setPanelUpdateOpen(true)}
-                            >
-                              <CloudDownloadOutlined /> Version
-                            </button>
-                          </div>
-                        </div>
-                      </div>
-                    </div>
+                  <div className="ov-mid">
+                    <ThroughputCard
+                      status={status}
+                      up={history.series.netUp}
+                      down={history.series.netDown}
+                      labels={history.labels}
+                      isMobile={isMobile}
+                      range={historyRange}
+                      onRangeChange={setHistoryRange}
+                    />
+                    <ConnectionsCard
+                      status={status}
+                      tcp={history.series.tcpCount}
+                      udp={history.series.udpCount}
+                      labels={history.labels}
+                      isMobile={isMobile}
+                      range={historyRange}
+                      onRangeChange={setHistoryRange}
+                    />
                   </div>
+
+                  <SystemStrip
+                    status={status}
+                    showIp={showIp}
+                    onToggleIp={() => setShowIp((v) => !v)}
+                  />
                 </div>
-              </div>
-            )}
-          </Spin>
-        </Layout.Content>
+              )}
+            </Spin>
+          </Layout.Content>
+        </Layout>
 
         <LazyMount when={panelUpdateOpen}>
           <PanelUpdateModal
@@ -599,6 +388,9 @@ export default function IndexPage() {
         <LazyMount when={xrayLogsOpen}>
           <XrayLogModal open={xrayLogsOpen} onClose={() => setXrayLogsOpen(false)} />
         </LazyMount>
+        <LazyMount when={amneziawgLogsOpen}>
+          <AmneziaWGLogModal open={amneziawgLogsOpen} onClose={() => setAmneziawgLogsOpen(false)} />
+        </LazyMount>
         <LazyMount when={versionOpen}>
           <VersionModal
             open={versionOpen}
@@ -613,16 +405,14 @@ export default function IndexPage() {
             open={configTextOpen}
             title={t('pages.index.config')}
             width={isMobile ? '100%' : 900}
-            style={
-              isMobile ? { top: 20, maxWidth: 'calc(100vw - 16px)' } : { top: 20 }
-            }
+            style={isMobile ? { top: 20, maxWidth: 'calc(100vw - 16px)' } : { top: 20 }}
             onCancel={() => setConfigTextOpen(false)}
             footer={[
               <Button
                 key="download"
                 onClick={downloadConfig}
                 size={isMobile ? 'small' : 'middle'}
-                icon={<CloudDownloadOutlined />}
+                icon={<CloudDownloadOutlined aria-hidden />}
               >
                 {isMobile ? 'Download' : 'config.json'}
               </Button>,
@@ -631,7 +421,7 @@ export default function IndexPage() {
                 type="primary"
                 onClick={copyConfig}
                 size={isMobile ? 'small' : 'middle'}
-                icon={<CopyOutlined />}
+                icon={<CopyOutlined aria-hidden />}
               >
                 Copy
               </Button>,

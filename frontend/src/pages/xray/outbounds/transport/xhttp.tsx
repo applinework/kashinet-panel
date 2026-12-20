@@ -2,11 +2,16 @@ import { useTranslation } from 'react-i18next';
 import { AutoComplete, Input, InputNumber, Select, Switch } from 'antd';
 import { useFormContext, useWatch } from 'react-hook-form';
 
+import { XhttpDownloadForm } from '@/lib/xray/forms/transport/XhttpDownloadForm';
 import { HeaderMapEditor } from '@/components/form';
-import { FormField } from '@/components/form/rhf';
+import { FormField, rhfZodValidate } from '@/components/form/rhf';
 import { validateSessionIDLength, validateSessionIDTable } from '@/lib/xray/xhttp-session-id';
 import { int32RangeUpper } from '@/lib/xray/stream-wire-normalize';
-import { XHTTP_SESSION_ID_TABLES } from '@/schemas/protocols/stream/xhttp';
+import {
+  XHttpChunkSizeSchema,
+  xhttpUplinkMethods,
+  XHTTP_SESSION_ID_TABLES,
+} from '@/schemas/protocols/stream/xhttp';
 
 import { MODE_OPTIONS } from '../outbound-form-constants';
 
@@ -32,10 +37,19 @@ export default function XhttpForm({ onXmuxToggle }: XhttpFormProps) {
   const { control, getValues, setValue } = useFormContext();
   const mode = useWatch({ control, name: `${XH}.mode` }) as string | undefined;
   const obfs = !!useWatch({ control, name: `${XH}.xPaddingObfsMode` });
-  const sessionPlacement = useWatch({ control, name: `${XH}.sessionIDPlacement` }) as string | undefined;
+  const sessionPlacement = useWatch({ control, name: `${XH}.sessionIDPlacement` }) as
+    | string
+    | undefined;
   const table = useWatch({ control, name: `${XH}.sessionIDTable` });
   const seqPlacement = useWatch({ control, name: `${XH}.seqPlacement` }) as string | undefined;
-  const uplinkDataPlacement = useWatch({ control, name: `${XH}.uplinkDataPlacement` }) as string | undefined;
+  const uplinkDataPlacement = useWatch({ control, name: `${XH}.uplinkDataPlacement` }) as
+    | string
+    | undefined;
+  const method = useWatch({ control, name: 'streamSettings.xhttpSettings.uplinkHTTPMethod' });
+  const hasDownload = !!useWatch({
+    control,
+    name: 'streamSettings.xhttpSettings.downloadSettings',
+  });
   const enableXmux = !!useWatch({ control, name: `${XH}.enableXmux` });
 
   function onXmuxMaxConcurrencyChange(value: unknown) {
@@ -60,8 +74,19 @@ export default function XhttpForm({ onXmuxToggle }: XhttpFormProps) {
       <FormField label={t('path')} name={['streamSettings', 'xhttpSettings', 'path']}>
         <Input />
       </FormField>
-      <FormField label={t('pages.inbounds.info.mode')} name={['streamSettings', 'xhttpSettings', 'mode']}>
-        <Select options={MODE_OPTIONS} />
+      <FormField
+        label={t('pages.inbounds.info.mode')}
+        name={['streamSettings', 'xhttpSettings', 'mode']}
+      >
+        <Select
+          options={MODE_OPTIONS.map((option) => ({
+            ...option,
+            disabled:
+              (option.value === 'stream-one' && hasDownload) ||
+              !!xhttpUplinkMethods(option.value).find((option) => option.value === method)
+                ?.disabled,
+          }))}
+        />
       </FormField>
       <FormField
         label={t('pages.inbounds.form.paddingBytes')}
@@ -134,16 +159,9 @@ export default function XhttpForm({ onXmuxToggle }: XhttpFormProps) {
         label={t('pages.inbounds.form.uplinkHttpMethod')}
         name={['streamSettings', 'xhttpSettings', 'uplinkHTTPMethod']}
       >
-        <Select
-          placeholder="Default (POST)"
-          options={[
-            { value: '', label: 'Default (POST)' },
-            { value: 'POST', label: 'POST' },
-            { value: 'PUT', label: 'PUT' },
-            { value: 'GET', label: 'GET (packet-up only)', disabled: mode !== 'packet-up' },
-          ]}
-        />
+        <Select placeholder="Default (POST)" options={xhttpUplinkMethods(mode)} />
       </FormField>
+      <XhttpDownloadForm mode={mode} />
 
       {/* Session + sequence + uplinkData placements:
           three orthogonal slots Xray uses to thread
@@ -240,11 +258,11 @@ export default function XhttpForm({ onXmuxToggle }: XhttpFormProps) {
           >
             <Select
               options={[
-                { value: '', label: 'Default (body)' },
+                { value: '', label: 'Default (auto)' },
+                { value: 'auto', label: 'auto' },
                 { value: 'body', label: 'body' },
                 { value: 'header', label: 'header' },
                 { value: 'cookie', label: 'cookie' },
-                { value: 'query', label: 'query' },
               ]}
             />
           </FormField>
@@ -259,18 +277,15 @@ export default function XhttpForm({ onXmuxToggle }: XhttpFormProps) {
               <FormField
                 label={t('pages.xray.outboundForm.uplinkChunkSize')}
                 name={['streamSettings', 'xhttpSettings', 'uplinkChunkSize']}
+                rules={{ validate: rhfZodValidate(XHttpChunkSizeSchema) }}
               >
-                <InputNumber
-                  min={0}
-                  placeholder="0 (unlimited)"
-                  style={{ width: '100%' }}
-                />
+                <Input placeholder="512-1024" />
               </FormField>
             </>
           )}
         </>
       )}
-      {(mode === 'stream-up' || mode === 'stream-one') && (
+      {(mode === 'auto' || mode === 'stream-up' || mode === 'stream-one') && (
         <FormField
           label={t('pages.xray.outboundForm.noGrpcHeader')}
           name={['streamSettings', 'xhttpSettings', 'noGRPCHeader']}

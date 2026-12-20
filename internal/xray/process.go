@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -85,7 +86,7 @@ func getLogPath(key string) (string, error) {
 			return logPath, nil
 		}
 	}
-	return "", err
+	return "", nil
 }
 
 // GetAccessLogPath reads the Xray config and returns the access log file path.
@@ -111,6 +112,7 @@ type Process struct {
 // NewProcess creates a new Xray process and sets up cleanup on garbage collection.
 func NewProcess(xrayConfig *Config) *Process {
 	p := &Process{newProcess(xrayConfig)}
+	p.managed = true
 	runtime.SetFinalizer(p, stopProcess)
 	return p
 }
@@ -125,41 +127,49 @@ func NewTestProcess(xrayConfig *Config, configPath string) *Process {
 }
 
 type process struct {
-	// mu guards the process lifecycle fields (cmd, done, exitErr) which are
-	// written by Start/startCommand and the waitForCommand goroutine while being
-	// read concurrently by IsRunning/GetErr/GetResult/Stop from other goroutines
-	// (status endpoint, check-xray-running job). Snapshot under the lock, then do
-	// any blocking syscall (Wait/Signal/Kill) on the local copy without holding it.
-	mu   sync.RWMutex
-	cmd  *exec.Cmd
-	done chan struct{}
+	// mu guards the process lifecycle fields (cmd, done, exitErr) plus version,
+	// apiPort, and config, which are written by Start/startCommand/refreshVersion/
+	// refreshAPIPort/SetConfig
+	// while being read concurrently by IsRunning/GetErr/GetResult/GetXrayVersion/
+	// GetAPIPort/Stop from other goroutines (status endpoint, check-xray-running
+	// and traffic jobs). Snapshot under the lock, then do any blocking syscall
+	// (Wait/Signal/Kill) on the local copy without holding it.
+	mu           sync.RWMutex
+	cmd          *exec.Cmd
+	done         chan struct{}
+	pid          int
+	processState *os.ProcessState
+	managed      bool
 
 	version string
 	apiPort int
 
-	// onlineClients is the cached, sorted union of every local presence source.
-	// Xray exact/legacy and auxiliary sidecars are tracked independently so one
-	// source can never erase another source's live clients.
+	// onlineClients is the set of emails active on THIS panel's own xray
+	// within the online grace window. It is derived only from local xray
+	// traffic polls (see RefreshLocalOnline) — never from remote-node
+	// snapshots — so a client connected solely to a remote node is not
+	// reported online on local inbounds.
 	onlineClients []string
-	// xrayOnlineClients is the authoritative GetUsersStats snapshot for the
-	// running Xray process. It is used only after xrayOnlineExact becomes true.
-	xrayOnlineClients []string
-	// xrayOnlineExact becomes true after the current core returns its first
-	// authoritative connection snapshot. From that point traffic deltas may
-	// still maintain per-inbound activity, but cannot resurrect Xray users.
-	xrayOnlineExact bool
-	// legacyXrayLastOnline records traffic-delta presence only while the running
-	// core does not provide an authoritative online snapshot.
-	legacyXrayLastOnline map[string]int64
-	// auxiliaryLastOnline tracks logical emails reported by non-Xray runtimes,
-	// currently the MTProto mtg sidecar. It remains independent from Xray state.
-	auxiliaryLastOnline map[string]int64
-	// localActiveInbounds is the cached union of Xray and auxiliary inbound
-	// activity. Source timestamps stay separate so restarts and pruning cannot
-	// erase another runtime's active tags.
-	localActiveInbounds        []string
-	xrayInboundLastActive      map[string]int64
-	auxiliaryInboundLastActive map[string]int64
+	// localActiveInbounds is the set of THIS panel's inbound tags that
+	// carried traffic within the same grace window. Xray's user>>>email
+	// stat aggregates across every inbound a client is attached to, so an
+	// online email alone can't say which inbound it actually used. Pairing
+	// it with the inbound>>>tag stat lets the per-inbound view drop a
+	// multi-inbound client from inbounds that saw no traffic this window.
+	localActiveInbounds []string
+	// localLastOnline records, per email, the last time this panel's own
+	// xray reported traffic for it. RefreshLocalOnline rebuilds
+	// onlineClients from this map each tick, keeping the local online set
+	// independent of the shared client_traffics.last_online column — that
+	// column is bumped by remote-node syncs too and would otherwise leak
+	// remote-only clients into the local set.
+	localLastOnline map[string]int64
+	// localInboundLastActive mirrors localLastOnline for inbound tags: the
+	// last tick this panel's xray reported traffic through each tag.
+	// Rebuilt into localActiveInbounds under the same grace window so the
+	// two signals stay aligned — an email within grace always has the
+	// inbound it used within grace too.
+	localInboundLastActive map[string]int64
 	// nodeOnlineTrees holds, per direct remote node (keyed by that node's
 	// panel-local id), the GUID-keyed online-emails subtree that node
 	// reported — its own clients under its panelGuid plus every descendant
@@ -168,16 +178,18 @@ type process struct {
 	// hosts it across a chain (#4983); the outer node-id key is only so a
 	// failed probe can drop that whole branch's contribution. NodeTrafficSyncJob
 	// populates entries per cron tick and clears them when a probe fails. The
-	// mutex guards remote trees and every local source snapshot above.
+	// mutex guards this map, onlineClients, and localLastOnline above so the
+	// online getters never see a torn read.
 	nodeOnlineTrees map[int]map[string][]string
-	onlineMu        sync.RWMutex
-
-	// onlineUsersSnapshot is the latest successful raw GetUsersStats result.
-	// Presence owns the RPC poll; traffic and IP-observation jobs consume this
-	// per-process cache so one core snapshot is not fetched three times.
-	onlineUsersSnapshot      []OnlineUser
-	onlineUsersSnapshotAt    time.Time
-	onlineUsersSnapshotReady bool
+	// nodeActiveInboundTrees mirrors nodeOnlineTrees for active inbound tags:
+	// each direct node reports a GUID-keyed subtree of inbound tags that carried
+	// traffic within its own grace window. The inbounds page combines this with
+	// nodeOnlineTrees so a multi-inbound client is not shown on an idle inbound.
+	nodeActiveInboundTrees map[int]map[string][]string
+	// nodeOnlineTotals is, per direct node id, how many clients that node reported online
+	// on its own core: a number only, since most are not this panel's clients.
+	nodeOnlineTotals map[int]int
+	onlineMu         sync.RWMutex
 
 	// onlineAPISupport caches whether the running core implements the
 	// online-stats RPCs (GetUsersStats). A new process is created on every
@@ -217,75 +229,14 @@ func (p *process) SetOnlineAPISupport(v OnlineAPISupport) {
 	p.onlineAPISupport.Store(int32(v))
 }
 
-func cloneOnlineUsersSnapshot(users []OnlineUser) []OnlineUser {
-	out := make([]OnlineUser, len(users))
-	for i := range users {
-		out[i] = users[i]
-		out[i].IPs = append([]OnlineIP(nil), users[i].IPs...)
-	}
-	return out
-}
-
-// StoreOnlineUsersSnapshot records one successful authoritative core snapshot.
-// An empty slice is a valid snapshot and must remain distinguishable from no
-// successful poll yet. Production presence uses CommitXrayOnlineSnapshot so the
-// canonical and raw views become visible under one mutex acquisition.
-func (p *process) StoreOnlineUsersSnapshot(users []OnlineUser, at time.Time) {
-	p.onlineMu.Lock()
-	p.onlineUsersSnapshot = cloneOnlineUsersSnapshot(users)
-	p.onlineUsersSnapshotAt = at
-	p.onlineUsersSnapshotReady = true
-	p.onlineMu.Unlock()
-}
-
-// CachedOnlineUsersSnapshot returns an isolated copy only while the last
-// successful snapshot is fresh enough for secondary consumers.
-func (p *process) CachedOnlineUsersSnapshot(maxAge time.Duration, now time.Time) ([]OnlineUser, bool) {
-	if maxAge <= 0 {
-		return nil, false
-	}
-
-	p.onlineMu.RLock()
-	defer p.onlineMu.RUnlock()
-
-	if !p.onlineUsersSnapshotReady {
-		return nil, false
-	}
-	age := now.Sub(p.onlineUsersSnapshotAt)
-	if age < 0 {
-		age = 0
-	}
-	if age > maxAge {
-		return nil, false
-	}
-	return cloneOnlineUsersSnapshot(p.onlineUsersSnapshot), true
-}
-
-// HasFreshOnlineUsersSnapshot checks cache readiness without cloning the full
-// user/IP payload. Traffic polling only needs this freshness gate.
-func (p *process) HasFreshOnlineUsersSnapshot(maxAge time.Duration, now time.Time) bool {
-	if maxAge <= 0 {
-		return false
-	}
-
-	p.onlineMu.RLock()
-	defer p.onlineMu.RUnlock()
-
-	if !p.onlineUsersSnapshotReady {
-		return false
-	}
-	age := now.Sub(p.onlineUsersSnapshotAt)
-	if age < 0 {
-		age = 0
-	}
-	return age <= maxAge
-}
-
 var (
 	xrayGracefulStopTimeout = 5 * time.Second
 	xrayForceStopTimeout    = 2 * time.Second
+	xrayVersionTimeout      = 5 * time.Second
 	// OnCrash is called when xray crashes unexpectedly. Set from web layer.
 	OnCrash func(err error)
+	// ErrXrayNotRunning reports an operation that requires a running core when xray is stopped.
+	ErrXrayNotRunning = errors.New("xray is not running")
 )
 
 // newProcess creates a new internal process struct for Xray.
@@ -302,6 +253,9 @@ func newProcess(config *Config) *process {
 func newTestProcess(config *Config, configPath string) *process {
 	p := newProcess(config)
 	p.configPath = configPath
+	if config != nil {
+		p.refreshAPIPort()
+	}
 	return p
 }
 
@@ -347,16 +301,22 @@ func (p *process) GetResult() string {
 
 // GetXrayVersion returns the version string of the Xray process.
 func (p *process) GetXrayVersion() string {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
 	return p.version
 }
 
 // GetAPIPort returns the API port used by the Xray process.
 func (p *Process) GetAPIPort() int {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
 	return p.apiPort
 }
 
 // GetConfig returns the configuration used by the Xray process.
 func (p *Process) GetConfig() *Config {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
 	return p.config
 }
 
@@ -364,12 +324,108 @@ func (p *Process) GetConfig() *Config {
 // process has been reconciled with it through the gRPC API (hot apply), so
 // later change detection compares against what is actually running.
 func (p *Process) SetConfig(config *Config) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
 	p.config = config
 }
 
-// GetOnlineClients returns the union of every local presence source and
-// node-online clients from registered remote panels. Dedupes by email so a
-// client connected through multiple runtimes or nodes surfaces once.
+// PutInbound records an inbound a runtime op placed in the running core, so the next
+// reconcile compares against it instead of adding the tag a second time.
+func (p *Process) PutInbound(inbound *InboundConfig) {
+	p.editInbounds(func(inbounds []InboundConfig) []InboundConfig {
+		for i := range inbounds {
+			if inbounds[i].Tag == inbound.Tag {
+				inbounds[i] = *inbound
+				return inbounds
+			}
+		}
+		return append(inbounds, *inbound)
+	})
+}
+
+// DropInbound records that a runtime op removed the tag's inbound from the running core.
+func (p *Process) DropInbound(tag string) {
+	p.editInbounds(func(inbounds []InboundConfig) []InboundConfig {
+		return slices.DeleteFunc(inbounds, func(inbound InboundConfig) bool { return inbound.Tag == tag })
+	})
+}
+
+// DropInboundUsers records successful per-user removals from the running core.
+// The remaining settings and clients retain their existing values and order.
+func (p *Process) DropInboundUsers(removed map[string]map[string]struct{}) bool {
+	changed := false
+	p.editInbounds(func(inbounds []InboundConfig) []InboundConfig {
+		for i := range inbounds {
+			inbound := &inbounds[i]
+			emails := removed[inbound.Tag]
+			if len(emails) == 0 {
+				continue
+			}
+			var settings map[string]json.RawMessage
+			if json.Unmarshal(inbound.Settings, &settings) != nil {
+				continue
+			}
+			var clients []json.RawMessage
+			if json.Unmarshal(settings["clients"], &clients) != nil {
+				continue
+			}
+			count := len(clients)
+			clients = slices.DeleteFunc(clients, func(client json.RawMessage) bool {
+				var address struct {
+					Email string `json:"email"`
+				}
+				if json.Unmarshal(client, &address) != nil {
+					return false
+				}
+				_, remove := emails[address.Email]
+				return remove
+			})
+			if len(clients) == count {
+				continue
+			}
+			// Removing the last client keeps an empty array.
+			settings["clients"], _ = json.Marshal(clients)
+			inbound.Settings, _ = json.Marshal(settings)
+			changed = true
+		}
+		return inbounds
+	})
+	return changed
+}
+
+// editInbounds swaps in a copy: readers keep the snapshot GetConfig handed them.
+func (p *Process) editInbounds(edit func([]InboundConfig) []InboundConfig) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.config == nil {
+		return
+	}
+	next := *p.config
+	next.InboundConfigs = edit(slices.Clone(p.config.InboundConfigs))
+	p.config = &next
+}
+
+// PersistConfig writes the current configuration snapshot to the config file,
+// keeping it in step after a hot apply (Start only writes it on a cold start).
+func (p *Process) PersistConfig() error {
+	p.mu.RLock()
+	data, err := json.MarshalIndent(p.config, "", "  ")
+	path := p.configPath
+	p.mu.RUnlock()
+	if err != nil {
+		return common.NewErrorf("Failed to generate XRAY configuration files: %v", err)
+	}
+	if path == "" {
+		path = GetConfigPath()
+	}
+	return writeFileAtomic(path, data, 0o600)
+}
+
+// GetOnlineClients returns the union of locally-online clients and
+// node-online clients from every registered remote panel. Dedupes by
+// email so a client connected to both a local and a node-managed inbound
+// surfaces once. Cheap allocation — typical online sets are small and
+// the union is recomputed on demand.
 func (p *Process) GetOnlineClients() []string {
 	p.onlineMu.RLock()
 	defer p.onlineMu.RUnlock()
@@ -400,8 +456,9 @@ func (p *Process) GetOnlineClients() []string {
 	return out
 }
 
-// GetLocalOnlineClients returns a copy of the deduplicated local union:
-// exact/legacy Xray plus auxiliary runtimes such as MTProto.
+// GetLocalOnlineClients returns a copy of the emails online on THIS panel's own
+// xray within the grace window. The service layer keys these under the panel's
+// own GUID when assembling the per-node online view.
 func (p *Process) GetLocalOnlineClients() []string {
 	p.onlineMu.RLock()
 	defer p.onlineMu.RUnlock()
@@ -450,9 +507,10 @@ func (p *Process) GetMergedNodeTrees() map[string][]string {
 	return out
 }
 
-// GetLocalActiveInbounds returns the local union of Xray and auxiliary
-// inbound tags that carried traffic within the grace window. Remote-node
-// snapshots do not carry this detail.
+// GetLocalActiveInbounds returns a copy of THIS panel's inbound tags that
+// carried traffic within the grace window. The service layer keys these under
+// the panel's own GUID before merging them with remote-node active-inbound
+// subtrees.
 func (p *Process) GetLocalActiveInbounds() []string {
 	p.onlineMu.RLock()
 	defer p.onlineMu.RUnlock()
@@ -464,345 +522,83 @@ func (p *Process) GetLocalActiveInbounds() []string {
 	return out
 }
 
-// normalizeOnlineEmails returns a stable, deduplicated snapshot.
-func normalizeOnlineEmails(emails []string) []string {
-	seen := make(map[string]struct{}, len(emails))
-	out := make([]string, 0, len(emails))
-	for _, raw := range emails {
-		email := strings.TrimSpace(raw)
-		if email == "" {
-			continue
-		}
-		if _, duplicate := seen[email]; duplicate {
-			continue
-		}
-		seen[email] = struct{}{}
-		out = append(out, email)
-	}
-	sort.Strings(out)
-	return out
-}
-
-func equalOnlineEmails(left, right []string) bool {
-	if len(left) != len(right) {
-		return false
-	}
-	for index := range left {
-		if left[index] != right[index] {
-			return false
-		}
-	}
-	return true
-}
-
-func updateLastSeenEmails(lastSeen map[string]int64, emails []string, now int64) map[string]int64 {
-	if lastSeen == nil && len(emails) > 0 {
-		lastSeen = make(map[string]int64, len(emails))
-	}
-	for _, raw := range emails {
-		email := strings.TrimSpace(raw)
-		if email != "" {
-			lastSeen[email] = now
-		}
-	}
-	return lastSeen
-}
-
-func pruneLastSeen(lastSeen map[string]int64, now, graceMs int64) {
-	for key, seenAt := range lastSeen {
-		if graceMs <= 0 || now-seenAt >= graceMs {
-			delete(lastSeen, key)
-		}
-	}
-}
-
-func (p *Process) rebuildLocalOnlineLocked() bool {
-	seen := make(map[string]struct{})
-	out := make([]string, 0, len(p.xrayOnlineClients)+len(p.legacyXrayLastOnline)+len(p.auxiliaryLastOnline))
-	add := func(email string) {
-		email = strings.TrimSpace(email)
-		if email == "" {
-			return
-		}
-		if _, exists := seen[email]; exists {
-			return
-		}
-		seen[email] = struct{}{}
-		out = append(out, email)
-	}
-
-	if p.xrayOnlineExact {
-		for _, email := range p.xrayOnlineClients {
-			add(email)
-		}
-	} else {
-		for email := range p.legacyXrayLastOnline {
-			add(email)
-		}
-	}
-	for email := range p.auxiliaryLastOnline {
-		add(email)
-	}
-	sort.Strings(out)
-
-	if equalOnlineEmails(p.onlineClients, out) {
-		return false
-	}
-	p.onlineClients = out
-	return true
-}
-
-func updateLastSeenTags(lastSeen map[string]int64, tags []string, now int64) map[string]int64 {
-	if lastSeen == nil && len(tags) > 0 {
-		lastSeen = make(map[string]int64, len(tags))
-	}
-	for _, raw := range tags {
-		tag := strings.TrimSpace(raw)
-		if tag != "" {
-			lastSeen[tag] = now
-		}
-	}
-	return lastSeen
-}
-
-func (p *Process) rebuildActiveInboundsLocked() {
-	seen := make(map[string]struct{}, len(p.xrayInboundLastActive)+len(p.auxiliaryInboundLastActive))
-	active := make([]string, 0, len(p.xrayInboundLastActive)+len(p.auxiliaryInboundLastActive))
-	add := func(tag string) {
-		tag = strings.TrimSpace(tag)
-		if tag == "" {
-			return
-		}
-		if _, exists := seen[tag]; exists {
-			return
-		}
-		seen[tag] = struct{}{}
-		active = append(active, tag)
-	}
-	for tag := range p.xrayInboundLastActive {
-		add(tag)
-	}
-	for tag := range p.auxiliaryInboundLastActive {
-		add(tag)
-	}
-	sort.Strings(active)
-	p.localActiveInbounds = active
-}
-
-func (p *Process) replaceXrayOnlineSnapshotLocked(next []string, now, graceMs int64) bool {
-	p.xrayOnlineExact = true
-	p.xrayOnlineClients = next
-	p.legacyXrayLastOnline = nil
-	pruneLastSeen(p.auxiliaryLastOnline, now, graceMs)
-	pruneLastSeen(p.xrayInboundLastActive, now, graceMs)
-	pruneLastSeen(p.auxiliaryInboundLastActive, now, graceMs)
-	p.rebuildActiveInboundsLocked()
-	return p.rebuildLocalOnlineLocked()
-}
-
-// ReplaceXrayOnlineSnapshot installs the core's authoritative Xray presence
-// snapshot while preserving clients reported by auxiliary runtimes.
-func (p *Process) ReplaceXrayOnlineSnapshot(emails []string, now, graceMs int64) bool {
-	next := normalizeOnlineEmails(emails)
-
-	p.onlineMu.Lock()
-	defer p.onlineMu.Unlock()
-
-	return p.replaceXrayOnlineSnapshotLocked(next, now, graceMs)
-}
-
-// CommitXrayOnlineSnapshot atomically installs the canonical exact-presence set
-// and the raw user/IP snapshot consumed by secondary jobs. Both views share
-// onlineMu, so readers cannot observe a canonical tick without its matching raw
-// snapshot or vice versa.
-func (p *Process) CommitXrayOnlineSnapshot(
-	emails []string,
-	users []OnlineUser,
-	at time.Time,
-	now, graceMs int64,
-) bool {
-	next := normalizeOnlineEmails(emails)
-	raw := cloneOnlineUsersSnapshot(users)
-
-	p.onlineMu.Lock()
-	defer p.onlineMu.Unlock()
-
-	changed := p.replaceXrayOnlineSnapshotLocked(next, now, graceMs)
-	p.onlineUsersSnapshot = raw
-	p.onlineUsersSnapshotAt = at
-	p.onlineUsersSnapshotReady = true
-	return changed
-}
-
-// ClearXrayOnlineSnapshot clears only Xray-owned presence and invalidates the
-// raw snapshot cache while preserving auxiliary runtimes such as MTProto.
-func (p *Process) ClearXrayOnlineSnapshot(now, graceMs int64) bool {
-	p.onlineMu.Lock()
-	defer p.onlineMu.Unlock()
-
-	changed := p.replaceXrayOnlineSnapshotLocked([]string{}, now, graceMs)
-	p.onlineUsersSnapshot = nil
-	p.onlineUsersSnapshotAt = time.Time{}
-	p.onlineUsersSnapshotReady = false
-	return changed
-}
-
-// XrayOnlineExact reports whether the current process has committed at least
-// one authoritative GetUsersStats snapshot.
-func (p *Process) XrayOnlineExact() bool {
+// GetMergedActiveInboundTrees returns the union of every direct node's reported
+// active-inbound subtree, keyed by the panelGuid of the node that physically
+// hosts each inbound. Duplicate tags reported through multiple paths are
+// deduped per GUID.
+func (p *Process) GetMergedActiveInboundTrees() map[string][]string {
 	p.onlineMu.RLock()
 	defer p.onlineMu.RUnlock()
-	return p.xrayOnlineExact
-}
-
-// GetExactXrayOnlineClients returns an isolated exact Xray-only snapshot.
-// Auxiliary sidecar clients are deliberately excluded.
-func (p *Process) GetExactXrayOnlineClients() []string {
-	p.onlineMu.RLock()
-	defer p.onlineMu.RUnlock()
-	if !p.xrayOnlineExact || len(p.xrayOnlineClients) == 0 {
-		return []string{}
+	if len(p.nodeActiveInboundTrees) == 0 {
+		return map[string][]string{}
 	}
-	out := make([]string, len(p.xrayOnlineClients))
-	copy(out, p.xrayOnlineClients)
-	return out
-}
-
-// FreshExactXrayOnlineClients returns the exact Xray-only set only when the raw
-// snapshot from the same atomic commit remains fresh.
-func (p *Process) FreshExactXrayOnlineClients(
-	maxAge time.Duration,
-	now time.Time,
-) ([]string, bool) {
-	if maxAge <= 0 {
-		return nil, false
-	}
-
-	p.onlineMu.RLock()
-	defer p.onlineMu.RUnlock()
-
-	if !p.xrayOnlineExact || !p.onlineUsersSnapshotReady {
-		return nil, false
-	}
-	age := now.Sub(p.onlineUsersSnapshotAt)
-	if age < 0 {
-		age = 0
-	}
-	if age > maxAge {
-		return nil, false
-	}
-	out := make([]string, len(p.xrayOnlineClients))
-	copy(out, p.xrayOnlineClients)
-	return out, true
-}
-
-// RefreshLegacyXrayOnline records traffic-delta Xray presence for cores without
-// GetUsersStats. Once exact mode is active, email deltas are ignored, but Xray
-// inbound activity and auxiliary expiry are still maintained.
-func (p *Process) RefreshLegacyXrayOnline(activeEmails, activeInboundTags []string, now, graceMs int64) bool {
-	p.onlineMu.Lock()
-	defer p.onlineMu.Unlock()
-
-	if !p.xrayOnlineExact {
-		p.legacyXrayLastOnline = updateLastSeenEmails(p.legacyXrayLastOnline, activeEmails, now)
-		pruneLastSeen(p.legacyXrayLastOnline, now, graceMs)
-	} else {
-		p.legacyXrayLastOnline = nil
-	}
-	p.xrayInboundLastActive = updateLastSeenTags(p.xrayInboundLastActive, activeInboundTags, now)
-	pruneLastSeen(p.xrayInboundLastActive, now, graceMs)
-	pruneLastSeen(p.auxiliaryLastOnline, now, graceMs)
-	pruneLastSeen(p.auxiliaryInboundLastActive, now, graceMs)
-	p.rebuildActiveInboundsLocked()
-	return p.rebuildLocalOnlineLocked()
-}
-
-// RefreshAuxiliaryOnline records logical emails reported by non-Xray runtimes,
-// currently MTProto's mtg sidecar. It never changes the authoritative Xray set.
-func (p *Process) RefreshAuxiliaryOnline(activeEmails, activeInboundTags []string, now, graceMs int64) bool {
-	p.onlineMu.Lock()
-	defer p.onlineMu.Unlock()
-
-	p.auxiliaryLastOnline = updateLastSeenEmails(p.auxiliaryLastOnline, activeEmails, now)
-	p.auxiliaryInboundLastActive = updateLastSeenTags(p.auxiliaryInboundLastActive, activeInboundTags, now)
-	pruneLastSeen(p.auxiliaryLastOnline, now, graceMs)
-	pruneLastSeen(p.auxiliaryInboundLastActive, now, graceMs)
-	if !p.xrayOnlineExact {
-		pruneLastSeen(p.legacyXrayLastOnline, now, graceMs)
-	}
-	pruneLastSeen(p.xrayInboundLastActive, now, graceMs)
-	p.rebuildActiveInboundsLocked()
-	return p.rebuildLocalOnlineLocked()
-}
-
-// PruneLocalPresence expires stale grace-based sources without adding activity.
-// Exact Xray users remain controlled exclusively by ReplaceXrayOnlineSnapshot.
-func (p *Process) PruneLocalPresence(now, graceMs int64) bool {
-	p.onlineMu.Lock()
-	defer p.onlineMu.Unlock()
-
-	if !p.xrayOnlineExact {
-		pruneLastSeen(p.legacyXrayLastOnline, now, graceMs)
-	}
-	pruneLastSeen(p.auxiliaryLastOnline, now, graceMs)
-	pruneLastSeen(p.xrayInboundLastActive, now, graceMs)
-	pruneLastSeen(p.auxiliaryInboundLastActive, now, graceMs)
-	p.rebuildActiveInboundsLocked()
-	return p.rebuildLocalOnlineLocked()
-}
-
-// AuxiliaryPresenceSnapshot carries non-Xray presence across an Xray process
-// replacement. Timestamps are retained so restore cannot extend a stale lease.
-type AuxiliaryPresenceSnapshot struct {
-	LastOnline        map[string]int64
-	InboundLastActive map[string]int64
-}
-
-// SnapshotAuxiliaryPresence returns an isolated copy of auxiliary timestamps.
-func (p *Process) SnapshotAuxiliaryPresence() AuxiliaryPresenceSnapshot {
-	p.onlineMu.RLock()
-	defer p.onlineMu.RUnlock()
-
-	out := AuxiliaryPresenceSnapshot{}
-	if len(p.auxiliaryLastOnline) > 0 {
-		out.LastOnline = make(map[string]int64, len(p.auxiliaryLastOnline))
-		for email, seenAt := range p.auxiliaryLastOnline {
-			out.LastOnline[email] = seenAt
-		}
-	}
-	if len(p.auxiliaryInboundLastActive) > 0 {
-		out.InboundLastActive = make(map[string]int64, len(p.auxiliaryInboundLastActive))
-		for tag, seenAt := range p.auxiliaryInboundLastActive {
-			out.InboundLastActive[tag] = seenAt
+	out := make(map[string][]string)
+	seen := make(map[string]map[string]struct{})
+	for _, tree := range p.nodeActiveInboundTrees {
+		for guid, tags := range tree {
+			if guid == "" || len(tags) == 0 {
+				continue
+			}
+			dedup := seen[guid]
+			if dedup == nil {
+				dedup = make(map[string]struct{}, len(tags))
+				seen[guid] = dedup
+			}
+			for _, tag := range tags {
+				if tag == "" {
+					continue
+				}
+				if _, ok := dedup[tag]; ok {
+					continue
+				}
+				dedup[tag] = struct{}{}
+				out[guid] = append(out[guid], tag)
+			}
 		}
 	}
 	return out
 }
 
-// RestoreAuxiliaryPresence restores only still-fresh non-Xray entries.
-func (p *Process) RestoreAuxiliaryPresence(snapshot AuxiliaryPresenceSnapshot, now, graceMs int64) bool {
+// RefreshLocalOnline records that each email in activeEmails and each tag in
+// activeInboundTags had local xray traffic at now, then rebuilds onlineClients
+// and localActiveInbounds from every entry seen within graceMs, pruning older
+// ones. Called by the local XrayTrafficJob after each xray gRPC stats poll.
+// Pass nil/empty slices to only prune — NodeTrafficSyncJob does this so a
+// stopped local xray's clients and inbounds still age out between local polls.
+func (p *Process) RefreshLocalOnline(activeEmails, activeInboundTags []string, now, graceMs int64) {
 	p.onlineMu.Lock()
 	defer p.onlineMu.Unlock()
+	if p.localLastOnline == nil {
+		p.localLastOnline = make(map[string]int64, len(activeEmails))
+	}
+	for _, email := range activeEmails {
+		p.localLastOnline[email] = now
+	}
+	online := make([]string, 0, len(p.localLastOnline))
+	for email, ts := range p.localLastOnline {
+		if now-ts < graceMs {
+			online = append(online, email)
+		} else {
+			delete(p.localLastOnline, email)
+		}
+	}
+	p.onlineClients = online
 
-	if len(snapshot.LastOnline) == 0 && len(snapshot.InboundLastActive) == 0 {
-		return false
+	if p.localInboundLastActive == nil {
+		p.localInboundLastActive = make(map[string]int64, len(activeInboundTags))
 	}
-	if len(snapshot.LastOnline) > 0 {
-		p.auxiliaryLastOnline = make(map[string]int64, len(snapshot.LastOnline))
-		for email, seenAt := range snapshot.LastOnline {
-			p.auxiliaryLastOnline[email] = seenAt
+	for _, tag := range activeInboundTags {
+		p.localInboundLastActive[tag] = now
+	}
+	activeInbounds := make([]string, 0, len(p.localInboundLastActive))
+	for tag, ts := range p.localInboundLastActive {
+		if now-ts < graceMs {
+			activeInbounds = append(activeInbounds, tag)
+		} else {
+			delete(p.localInboundLastActive, tag)
 		}
 	}
-	if len(snapshot.InboundLastActive) > 0 {
-		p.auxiliaryInboundLastActive = make(map[string]int64, len(snapshot.InboundLastActive))
-		for tag, seenAt := range snapshot.InboundLastActive {
-			p.auxiliaryInboundLastActive[tag] = seenAt
-		}
-	}
-	pruneLastSeen(p.auxiliaryLastOnline, now, graceMs)
-	pruneLastSeen(p.auxiliaryInboundLastActive, now, graceMs)
-	p.rebuildActiveInboundsLocked()
-	return p.rebuildLocalOnlineLocked()
+	p.localActiveInbounds = activeInbounds
 }
 
 // SetNodeOnlineTree records the GUID-keyed online subtree one direct remote
@@ -812,10 +608,55 @@ func (p *Process) RestoreAuxiliaryPresence(snapshot AuxiliaryPresenceSnapshot, n
 func (p *Process) SetNodeOnlineTree(nodeID int, tree map[string][]string) {
 	p.onlineMu.Lock()
 	defer p.onlineMu.Unlock()
+	if len(tree) == 0 {
+		delete(p.nodeOnlineTrees, nodeID)
+		return
+	}
 	if p.nodeOnlineTrees == nil {
 		p.nodeOnlineTrees = map[int]map[string][]string{}
 	}
 	p.nodeOnlineTrees[nodeID] = tree
+}
+
+// SetNodeActiveInboundTree records the GUID-keyed active-inbound subtree one
+// direct remote node reported. Replaces any previous entry for that node.
+func (p *Process) SetNodeActiveInboundTree(nodeID int, tree map[string][]string) {
+	p.onlineMu.Lock()
+	defer p.onlineMu.Unlock()
+	if len(tree) == 0 {
+		delete(p.nodeActiveInboundTrees, nodeID)
+		return
+	}
+	if p.nodeActiveInboundTrees == nil {
+		p.nodeActiveInboundTrees = map[int]map[string][]string{}
+	}
+	p.nodeActiveInboundTrees[nodeID] = tree
+}
+
+// SetNodeOnlineTotal records how many clients a direct node reported online on its own
+// core, replacing the previous tick's number.
+func (p *Process) SetNodeOnlineTotal(nodeID, total int) {
+	p.onlineMu.Lock()
+	defer p.onlineMu.Unlock()
+	if total <= 0 {
+		delete(p.nodeOnlineTotals, nodeID)
+		return
+	}
+	if p.nodeOnlineTotals == nil {
+		p.nodeOnlineTotals = map[int]int{}
+	}
+	p.nodeOnlineTotals[nodeID] = total
+}
+
+// GetNodeOnlineTotals returns a copy of the per-node totals SetNodeOnlineTotal recorded.
+func (p *Process) GetNodeOnlineTotals() map[int]int {
+	p.onlineMu.RLock()
+	defer p.onlineMu.RUnlock()
+	out := make(map[int]int, len(p.nodeOnlineTotals))
+	for nodeID, total := range p.nodeOnlineTotals {
+		out[nodeID] = total
+	}
+	return out
 }
 
 // ClearNodeOnlineClients drops a direct node's whole subtree contribution.
@@ -825,6 +666,30 @@ func (p *Process) ClearNodeOnlineClients(nodeID int) {
 	p.onlineMu.Lock()
 	defer p.onlineMu.Unlock()
 	delete(p.nodeOnlineTrees, nodeID)
+	delete(p.nodeActiveInboundTrees, nodeID)
+	delete(p.nodeOnlineTotals, nodeID)
+}
+
+// RetainNodeOnlineClients drops the subtree of every direct node keep rejects: nodes
+// the master stopped syncing without a failed probe (disabled, offline, deleted).
+func (p *Process) RetainNodeOnlineClients(keep func(nodeID int) bool) {
+	p.onlineMu.Lock()
+	defer p.onlineMu.Unlock()
+	for nodeID := range p.nodeOnlineTrees {
+		if !keep(nodeID) {
+			delete(p.nodeOnlineTrees, nodeID)
+		}
+	}
+	for nodeID := range p.nodeActiveInboundTrees {
+		if !keep(nodeID) {
+			delete(p.nodeActiveInboundTrees, nodeID)
+		}
+	}
+	for nodeID := range p.nodeOnlineTotals {
+		if !keep(nodeID) {
+			delete(p.nodeOnlineTotals, nodeID)
+		}
+	}
 }
 
 // GetUptime returns the uptime of the Xray process in seconds.
@@ -834,28 +699,69 @@ func (p *Process) GetUptime() uint64 {
 
 // refreshAPIPort updates the API port from the inbound configs.
 func (p *process) refreshAPIPort() {
+	port := 0
 	for _, inbound := range p.config.InboundConfigs {
 		if inbound.Tag == "api" {
-			p.apiPort = inbound.Port
+			port = inbound.Port
 			break
 		}
 	}
+	p.mu.Lock()
+	p.apiPort = port
+	p.mu.Unlock()
+}
+
+// xrayCheckTimeout bounds `run -test`, which loads the config and its geo files but opens
+// no listeners, so it can run while the live core holds the ports.
+const xrayCheckTimeout = 30 * time.Second
+
+// CheckConfig runs the core at binaryPath in test mode against cfg. Updates call it first,
+// so a core that rejects cfg never replaces the running one.
+func CheckConfig(binaryPath string, cfg *Config) error {
+	// The test run builds every outbound. A kernel-TUN WireGuard one would add a second wg
+	// device and IPv6 policy rules to the host, and the run exits without removing the rules.
+	checked := *cfg
+	checked.OutboundConfigs, _ = ForceUserspaceWireGuardTun(cfg.OutboundConfigs)
+	data, err := json.Marshal(&checked)
+	if err != nil {
+		return err
+	}
+	// CreateTemp creates the file as 0600; the config holds client credentials.
+	file, err := os.CreateTemp(filepath.Dir(binaryPath), ".config-check-*.json")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(file.Name())
+	_, err = file.Write(data)
+	if closeErr := file.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), xrayCheckTimeout)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, binaryPath, "run", "-test", "-c", file.Name()).CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("%w: %s", err, bytes.TrimSpace(out))
+	}
+	return nil
 }
 
 // refreshVersion updates the version string by running the Xray binary with -version.
 func (p *process) refreshVersion() {
-	cmd := exec.CommandContext(context.Background(), GetBinaryPath(), "-version")
-	data, err := cmd.Output()
-	if err != nil {
-		p.version = "Unknown"
-	} else {
-		datas := bytes.Split(data, []byte(" "))
-		if len(datas) <= 1 {
-			p.version = "Unknown"
-		} else {
-			p.version = string(datas[1])
+	version := "Unknown"
+	ctx, cancel := context.WithTimeout(context.Background(), xrayVersionTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, GetBinaryPath(), "-version")
+	if data, err := cmd.Output(); err == nil {
+		if datas := bytes.Split(data, []byte(" ")); len(datas) > 1 {
+			version = string(datas[1])
 		}
 	}
+	p.mu.Lock()
+	p.version = version
+	p.mu.Unlock()
 }
 
 // Start launches the Xray process with the current configuration.
@@ -954,23 +860,20 @@ func writeFileAtomic(path string, data []byte, perm os.FileMode) (err error) {
 var renameFile = os.Rename
 
 func (p *process) startCommand(cmd *exec.Cmd) error {
-	p.mu.Lock()
-	p.cmd = cmd
-	p.done = make(chan struct{})
-	p.exitErr = nil
-	done := p.done
-	p.mu.Unlock()
-	p.intentionalStop.Store(false)
-
 	if err := cmd.Start(); err != nil {
-		close(done)
-		p.mu.Lock()
-		p.cmd = nil
-		p.mu.Unlock()
 		return err
 	}
 
 	attachChildLifetime(cmd)
+	done := make(chan struct{})
+	p.mu.Lock()
+	p.cmd = cmd
+	p.done = done
+	p.pid = cmd.Process.Pid
+	p.processState = nil
+	p.exitErr = nil
+	p.intentionalStop.Store(false)
+	p.mu.Unlock()
 
 	go p.waitForCommand(cmd, done)
 	return nil
@@ -986,7 +889,21 @@ func (p *process) waitForCommand(cmd *exec.Cmd, done chan struct{}) {
 	defer close(done)
 
 	err := cmd.Wait()
-	if err == nil || p.intentionalStop.Load() {
+	p.mu.Lock()
+	p.processState = cmd.ProcessState
+	p.mu.Unlock()
+	p.logWriter.Flush()
+	if p.intentionalStop.Load() {
+		return
+	}
+	if p.managed {
+		LifecycleEvent{
+			Event: "unexpected_exit", Origin: "child", Reason: "process_exit",
+			OldPID: cmd.Process.Pid, Duration: time.Since(p.startTime),
+			HotApply: "not_attempted", Exit: cmd.ProcessState,
+		}.Log(true)
+	}
+	if err == nil {
 		return
 	}
 
@@ -1009,7 +926,7 @@ func (p *process) waitForCommand(cmd *exec.Cmd, done chan struct{}) {
 // Stop terminates the running Xray process.
 func (p *process) Stop() error {
 	if !p.IsRunning() {
-		return errors.New("xray is not running")
+		return ErrXrayNotRunning
 	}
 	p.intentionalStop.Store(true)
 
@@ -1019,7 +936,7 @@ func (p *process) Stop() error {
 	cmd := p.cmd
 	p.mu.RUnlock()
 	if cmd == nil || cmd.Process == nil {
-		return errors.New("xray is not running")
+		return ErrXrayNotRunning
 	}
 
 	// Remove temporary config file used for test runs so main config is never touched
@@ -1082,17 +999,27 @@ const (
 	maxCrashReports   = 10
 )
 
-// writeCrashReport persists a captured xray crash chunk to the log folder
-// with nanosecond-precision filename so restart-loop bursts don't overwrite
-// each other, and prunes old reports to keep the folder bounded.
+// writeCrashReport persists a captured xray crash to the log folder; CreateTemp's
+// random suffix keeps restart-loop bursts within one second from overwriting each other.
 func writeCrashReport(m []byte) error {
 	dir := config.GetLogFolder()
 	if err := os.MkdirAll(dir, 0o770); err != nil {
 		return err
 	}
 	pruneOldCrashReports(dir, maxCrashReports-1)
-	name := crashReportPrefix + time.Now().Format("20060102_150405_000000000") + crashReportSuffix
-	return os.WriteFile(filepath.Join(dir, name), m, 0o640)
+	pattern := crashReportPrefix + time.Now().Format("20060102_150405") + "_*" + crashReportSuffix
+	f, err := os.CreateTemp(dir, pattern)
+	if err != nil {
+		return err
+	}
+	_, err = f.Write(m)
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err == nil {
+		err = os.Chmod(f.Name(), 0o640)
+	}
+	return err
 }
 
 func pruneOldCrashReports(dir string, keep int) {

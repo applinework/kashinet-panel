@@ -1,43 +1,208 @@
 package sub
 
 import (
+	"crypto/rand"
 	"encoding/json"
+	"fmt"
 	"maps"
+	"math/big"
 	"slices"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/logger"
-	"github.com/mhsanaei/3x-ui/v3/internal/profilefinalmask"
 )
 
-// hostEndpoints loads an inbound's enabled hosts for the given subscription
-// format ("raw"|"json"|"clash") and returns them as externalProxy-shaped maps so
-// the existing per-format renderers can fan out one link/proxy per host. Returns
-// nil when the inbound has no applicable host — the caller then uses the legacy
-// inbound/externalProxy path, preserving byte-identical output for zero-host
-// inbounds.
-func (s *SubService) hostEndpoints(inbound *model.Inbound, format string) []map[string]any {
-	var hosts []*model.Host
-	if err := database.GetDB().
-		Where("inbound_id = ? AND is_disabled = ?", inbound.Id, false).
-		Order("sort_order asc, id asc").
-		Find(&hosts).Error; err != nil {
-		logger.Warning("SubService - hostEndpoints:", err)
-		return nil
+// hostBinding is how a client's host binding applies to one inbound.
+type hostBinding int
+
+const (
+	hostBindingNone   hostBinding = iota // nothing bound here: the inbound's own hosts apply
+	hostBindingClosed                    // bound, but no bound host survives: render nothing
+	hostBindingBound                     // render only the returned bound hosts of this inbound
+)
+
+// clientHostBinding resolves the client's bound host rules against one inbound. A deleted bound host
+// closes only the inbound it served; ids that resolve to no inbound at all fail closed everywhere.
+func (s *SubService) clientHostBinding(inbound *model.Inbound, client model.Client) (hostBinding, []*model.Host) {
+	ids := model.EffectiveClientHostRuleIds(client)
+	db := database.GetDB()
+	if len(ids) == 0 || db == nil {
+		return hostBindingNone, nil
 	}
-	if len(hosts) == 0 {
-		return nil
+	var rows []model.Host
+	if err := db.Where("id IN ?", ids).Find(&rows).Error; err != nil {
+		logger.Warning("SubService - clientHostBinding:", err)
+		return hostBindingClosed, nil
+	}
+	byId := make(map[int]*model.Host, len(rows))
+	for i := range rows {
+		byId[rows[i].Id] = &rows[i]
+	}
+	var here []*model.Host
+	var gone []int
+	for _, id := range ids {
+		h, ok := byId[id]
+		switch {
+		case !ok:
+			gone = append(gone, id)
+		case h.InboundId == inbound.Id:
+			here = append(here, h)
+		}
+	}
+	if len(here) > 0 {
+		return hostBindingBound, here
+	}
+	if len(gone) == 0 {
+		return hostBindingNone, nil
+	}
+	var tombstones []model.HostTombstone
+	if err := db.Where("host_id IN ?", gone).Find(&tombstones).Error; err != nil {
+		logger.Warning("SubService - clientHostBinding:", err)
+		return hostBindingClosed, nil
+	}
+	if len(rows) == 0 && len(tombstones) == 0 {
+		return hostBindingClosed, nil
+	}
+	for _, tomb := range tombstones {
+		if tomb.InboundId == inbound.Id {
+			return hostBindingClosed, nil
+		}
+	}
+	return hostBindingNone, nil
+}
+
+// clientHostEndpoints returns the endpoints of the client's usable bound hosts on this inbound, or
+// baseEps when nothing is bound here; (nil, true) fails closed, and the caller still accounts the client.
+func (s *SubService) clientHostEndpoints(inbound *model.Inbound, client model.Client, format string, baseEps []map[string]any) ([]map[string]any, bool) {
+	state, hosts := s.clientHostBinding(inbound, client)
+	switch state {
+	case hostBindingNone:
+		return baseEps, false
+	case hostBindingClosed:
+		return nil, true
 	}
 	defaultDest := s.resolveInboundAddress(inbound)
-	eps := make([]map[string]any, 0, len(hosts))
+	var eps []map[string]any
 	for _, h := range hosts {
+		if h.IsDisabled || slices.Contains(h.ExcludeFromSubTypes, format) {
+			continue
+		}
+		eps = append(eps, s.hostEndpointMaps(h, defaultDest, inbound.Port)...)
+	}
+	return eps, true
+}
+
+// clientHostVariants narrows the hosts-first variants of an inbound to the client's bound hosts;
+// closed reports a binding that leaves this client nothing to render on the inbound.
+func (s *SubService) clientHostVariants(inbound *model.Inbound, client model.Client, format string) (variants []subscriptionHostVariant, closed bool) {
+	all := s.subscriptionHostVariants(inbound, format)
+	state, hosts := s.clientHostBinding(inbound, client)
+	switch state {
+	case hostBindingNone:
+		return all, len(all) == 0
+	case hostBindingClosed:
+		return nil, true
+	}
+	for _, v := range all {
+		if v.host != nil && slices.ContainsFunc(hosts, func(h *model.Host) bool { return h.Id == v.host.Id }) {
+			variants = append(variants, v)
+		}
+	}
+	return variants, len(variants) == 0
+}
+
+// hostEndpoints returns the externalProxy-shaped endpoints of the inbound's enabled hosts for format, nil without any;
+// closed reports that all of them are excluded from format, so the inbound renders nothing there.
+func (s *SubService) hostEndpoints(inbound *model.Inbound, format string) (eps []map[string]any, closed bool) {
+	hosts := s.hostsForInbound(inbound)
+	if len(hosts) == 0 {
+		return nil, false
+	}
+	defaultDest := s.resolveInboundAddress(inbound)
+	enabled := 0
+	for _, h := range hosts {
+		if h.IsDisabled {
+			continue
+		}
+		enabled++
 		if slices.Contains(h.ExcludeFromSubTypes, format) {
 			continue
 		}
-		eps = append(eps, hostToExternalProxyMap(h, defaultDest, inbound.Port))
+		eps = append(eps, s.hostEndpointMaps(h, defaultDest, inbound.Port)...)
 	}
-	return eps
+	return eps, enabled > 0 && len(eps) == 0
+}
+
+// hostEndpointMaps is one host's externalProxy entries: a CIDR address expands into RandomCount
+// random addresses from the range, any other address is a single entry.
+func (s *SubService) hostEndpointMaps(h *model.Host, defaultDest string, defaultPort int) []map[string]any {
+	shared := s.sharedHostSni(h)
+	if IsCIDR(h.Address) {
+		count := max(h.RandomCount, 1)
+		if ips, err := RandomIPsFromCIDR(h.Address, count); err == nil && len(ips) > 0 {
+			eps := make([]map[string]any, 0, len(ips))
+			for i, ip := range ips {
+				hCopy := *h
+				hCopy.Address = ip
+				if len(ips) > 1 {
+					if h.Remark != "" {
+						hCopy.Remark = fmt.Sprintf("%s - %d", h.Remark, i+1)
+					} else {
+						hCopy.Remark = fmt.Sprintf("%d", i+1)
+					}
+				}
+				hCopy.Sni = endpointSni(h, shared)
+				eps = append(eps, hostToExternalProxyMap(&hCopy, defaultDest, defaultPort))
+			}
+			return eps
+		}
+	}
+
+	hCopy := *h
+	hCopy.Sni = endpointSni(h, shared)
+	return []map[string]any{hostToExternalProxyMap(&hCopy, defaultDest, defaultPort)}
+}
+
+// endpointSni is the SNI one endpoint of h advertises: the request's shared pick, a fresh random
+// entry of a multi-SNI pool, or the single SNI; the address and blank overrides apply later.
+func endpointSni(h *model.Host, shared string) string {
+	switch {
+	case shared != "":
+		return shared
+	case len(h.Snis) > 1:
+		return randomSni(h.Snis)
+	}
+	return h.Sni
+}
+
+// sharedHostSni picks one SNI of a shared pool per host group and request, so every endpoint of
+// the group carries the same one; "" when h does not share.
+func (s *SubService) sharedHostSni(h *model.Host) string {
+	if !h.SniSharedRandom || len(h.Snis) < 2 {
+		return ""
+	}
+	key := h.GroupId
+	if key == "" {
+		key = fmt.Sprintf("host-%d", h.Id)
+	}
+	if sni, ok := s.sharedGroupSni[key]; ok {
+		return sni
+	}
+	if s.sharedGroupSni == nil {
+		s.sharedGroupSni = make(map[string]string)
+	}
+	sni := randomSni(h.Snis)
+	s.sharedGroupSni[key] = sni
+	return sni
+}
+
+func randomSni(snis []string) string {
+	idx, err := rand.Int(rand.Reader, big.NewInt(int64(len(snis))))
+	if err != nil {
+		return snis[0]
+	}
+	return snis[idx.Int64()]
 }
 
 // hostToExternalProxyMap projects a Host onto the externalProxy entry shape the
@@ -72,6 +237,9 @@ func hostToExternalProxyMap(h *model.Host, defaultDest string, defaultPort int) 
 	if h.Fingerprint != "" {
 		ep["fingerprint"] = h.Fingerprint
 	}
+	if h.CipherSuites != "" {
+		ep["cipherSuites"] = h.CipherSuites
+	}
 	if len(h.Alpn) > 0 {
 		ep["alpn"] = stringsToAnySlice(h.Alpn)
 	}
@@ -96,17 +264,8 @@ func hostToExternalProxyMap(h *model.Host, defaultDest string, defaultPort int) 
 	if h.MihomoIpVersion != "" {
 		ep["mihomoIpVersion"] = h.MihomoIpVersion
 	}
-	if len(h.ExcludeFromSubTypes) > 0 {
-		ep["excludeFromSubTypes"] = stringsToAnySlice(h.ExcludeFromSubTypes)
-	}
-	if h.VlessRoute != "" {
-		ep["vlessRoute"] = h.VlessRoute
-	}
 	if h.MihomoX25519 {
 		ep["mihomoX25519"] = true
-	}
-	if h.ShuffleHost {
-		ep["shuffleHost"] = true
 	}
 	if h.SockoptParams != "" {
 		ep["sockoptParams"] = h.SockoptParams
@@ -120,45 +279,15 @@ func hostToExternalProxyMap(h *model.Host, defaultDest string, defaultPort int) 
 	if h.VlessRoute != "" {
 		ep["vlessRoute"] = h.VlessRoute
 	}
+	if h.ServerDescription != "" {
+		ep["serverDescription"] = h.ServerDescription
+	}
 	return ep
-}
-
-// endpointExcludedFromSubType reports whether an externalProxy/profile endpoint
-// should be omitted from one subscription format ("raw", "json" or "clash").
-func endpointExcludedFromSubType(ep map[string]any, format string) bool {
-	if ep == nil || format == "" {
-		return false
-	}
-	value, ok := ep["excludeFromSubTypes"]
-	if !ok || value == nil {
-		return false
-	}
-	switch items := value.(type) {
-	case []any:
-		for _, item := range items {
-			if s, ok := item.(string); ok && s == format {
-				return true
-			}
-		}
-	case []string:
-		for _, s := range items {
-			if s == format {
-				return true
-			}
-		}
-	}
-	return false
 }
 
 // hostMuxOverride returns a host's muxParams when it is valid JSON, else "".
 // Used to override the JSON outbound's mux for that host.
 func hostMuxOverride(ep map[string]any) string {
-	if mux, ok := ep["mux"].(map[string]any); ok && len(mux) > 0 {
-		if data, err := json.Marshal(mux); err == nil {
-			return string(data)
-		}
-	}
-
 	mp, ok := ep["muxParams"].(string)
 	if ok && mp != "" && json.Valid([]byte(mp)) {
 		return mp
@@ -170,61 +299,51 @@ func hostMuxOverride(ep map[string]any) string {
 // per-host stream the JSON/Clash renderers build: sockoptParams (re-added since
 // the base stream strips sockopt) and finalMask. No-op for legacy externalProxy
 // entries (which never carry these keys), so existing output is unchanged.
-func clientSockoptOverride(value any) map[string]any {
-	sockopt, ok := value.(map[string]any)
-	if !ok || len(sockopt) == 0 {
-		return nil
-	}
-
-	cloned, _ := deepCloneJSON(sockopt).(map[string]any)
-	if cloned == nil {
-		return nil
-	}
-
-	delete(cloned, "acceptProxyProtocol")
-	delete(cloned, "V6Only")
-	delete(cloned, "trustedXForwardedFor")
-
-	if len(cloned) == 0 {
-		return nil
-	}
-	return cloned
-}
-
 func applyHostStreamOverrides(ep map[string]any, stream map[string]any) {
-	if sockopt := clientSockoptOverride(ep["sockopt"]); sockopt != nil {
-		stream["sockopt"] = sockopt
-	} else if sp, ok := ep["sockoptParams"].(string); ok && sp != "" {
-		var decoded map[string]any
-		if json.Unmarshal([]byte(sp), &decoded) == nil {
-			if sockopt := clientSockoptOverride(decoded); sockopt != nil {
-				stream["sockopt"] = sockopt
+	if hh, ok := ep["hostHeader"].(string); ok && hh != "" {
+		for _, key := range []string{"wsSettings", "httpupgradeSettings", "xhttpSettings"} {
+			if ts, ok := stream[key].(map[string]any); ok && ts != nil {
+				ts["host"] = hh
 			}
 		}
 	}
-
-	if rawMasks, exists := ep["finalmask"]; exists {
-		// Explicit null/empty objects intentionally suppress the implicit mKCP
-		// compatibility default. Non-empty objects merge after global masks.
-		if masks, ok := rawMasks.(map[string]any); ok && len(masks) > 0 {
-			stream["finalmask"] = mergeFinalMask(
-				stream["finalmask"],
-				masks,
-			)
+	if p, ok := ep["path"].(string); ok && p != "" {
+		for _, key := range []string{"wsSettings", "httpupgradeSettings", "xhttpSettings"} {
+			if ts, ok := stream[key].(map[string]any); ok && ts != nil {
+				ts["path"] = p
+			}
 		}
-	} else if fm, ok := ep["finalMask"].(string); ok && fm != "" {
+	}
+	if sp, ok := ep["sockoptParams"].(string); ok && sp != "" {
+		var sockopt map[string]any
+		if json.Unmarshal([]byte(sp), &sockopt) == nil && len(sockopt) > 0 {
+			stream["sockopt"] = sockopt
+		}
+	}
+	// Host finalmask: merge the host's masks into the stream's finalmask (the
+	// JSON renderer consumes streamSettings["finalmask"]; clash ignores it).
+	if fm, ok := ep["finalMask"].(string); ok && fm != "" {
 		var masks map[string]any
 		if json.Unmarshal([]byte(fm), &masks) == nil && len(masks) > 0 {
-			stream["finalmask"] = mergeFinalMask(
-				stream["finalmask"],
-				masks,
-			)
+			merged := mergeFinalMask(stream["finalmask"], masks)
+			if len(merged) > 0 {
+				stream["finalmask"] = merged
+			}
 		}
-	} else if network, owns := profilefinalmask.ExplicitNetwork(ep); owns && network == "kcp" {
-		stream["finalmask"] = mergeFinalMask(
-			stream["finalmask"],
-			profilefinalmask.DefaultMKCPLegacy(),
-		)
+	}
+	// Reality SNI override (host only): the stream is already in client form, and xray
+	// refuses a reality client carrying the server-side serverNames list (#6690).
+	if isHostEndpoint(ep) {
+		if sec, _ := stream["security"].(string); sec == "reality" {
+			if rs, ok := stream["realitySettings"].(map[string]any); ok && rs != nil {
+				if sni, ok := externalProxySNI(ep); ok {
+					rs["serverName"] = sni
+				}
+				if fp, ok := ep["fingerprint"].(string); ok && fp != "" {
+					rs["fingerprint"] = fp
+				}
+			}
+		}
 	}
 }
 
@@ -363,6 +482,16 @@ func applyEndpointRealityParams(e ShareEndpoint, params map[string]string, secur
 	if fp, ok := e.ep["fingerprint"].(string); ok && fp != "" {
 		params["fp"] = fp
 	}
+	if hostX25519Only(e.ep) {
+		delete(params, "support-x25519mlkem768")
+	}
+}
+
+// hostX25519Only reports whether a host asks Mihomo for a plain X25519 reality
+// hello instead of the ML-KEM one Xray-core 26.9.8+ requires.
+func hostX25519Only(ep map[string]any) bool {
+	v, _ := ep["mihomoX25519"].(bool)
+	return v
 }
 
 // applyEndpointAllowInsecure adds allowInsecure=1 to a TLS/Reality link when the

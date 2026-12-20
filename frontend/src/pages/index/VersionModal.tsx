@@ -1,6 +1,6 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Alert, Button, Collapse, Modal, Tag, Tooltip } from 'antd';
+import { Alert, Button, Collapse, Modal, Radio, Spin, Tag, Tooltip } from 'antd';
 import { ReloadOutlined } from '@ant-design/icons';
 
 import { HttpUtil } from '@/utils';
@@ -34,6 +34,48 @@ export default function VersionModal({ open, status, onClose, onBusy }: VersionM
   const { t } = useTranslation();
   const [modal, modalContextHolder] = Modal.useModal();
   const [activeKey, setActiveKey] = useState<string | string[]>('1');
+  const [versions, setVersions] = useState<string[]>([]);
+  const [loading, setLoading] = useState(false);
+
+  const [wasOpen, setWasOpen] = useState(false);
+  if (open !== wasOpen) {
+    setWasOpen(open);
+    if (open) setLoading(true);
+  }
+
+  useEffect(() => {
+    if (!open) return;
+    let closed = false;
+    void (async () => {
+      try {
+        const msg = await HttpUtil.get<string[]>('/panel/api/server/getXrayVersion');
+        if (!closed && msg?.success) setVersions(msg.obj || []);
+      } finally {
+        if (!closed) setLoading(false);
+      }
+    })();
+    return () => {
+      closed = true;
+    };
+  }, [open]);
+
+  function switchXrayVersion(version: string) {
+    modal.confirm({
+      title: t('pages.index.xraySwitchVersionDialog'),
+      content: t('pages.index.xraySwitchVersionDialogDesc').replace('#version#', version),
+      okText: t('confirm'),
+      cancelText: t('cancel'),
+      onOk: async () => {
+        onClose();
+        onBusy({ busy: true, tip: t('pages.index.dontRefresh') });
+        try {
+          await HttpUtil.post(`/panel/api/server/installXray/${version}`);
+        } finally {
+          onBusy({ busy: false });
+        }
+      },
+    });
+  }
 
   function updateGeofile(fileName: string) {
     const isSingle = !!fileName;
@@ -60,88 +102,81 @@ export default function VersionModal({ open, status, onClose, onBusy }: VersionM
   }
 
   const activeKeyStr = Array.isArray(activeKey) ? activeKey[0] : activeKey;
-  const currentXrayVersion =
-    status?.xray?.version && status.xray.version !== 'Unknown'
-      ? `v${status.xray.version}`
-      : 'Unknown';
 
   return (
-    <Modal
-      open={open}
-      title={t('pages.index.xrayUpdates')}
-      footer={null}
-      onCancel={onClose}
-    >
+    <Modal open={open} title={t('pages.index.xrayUpdates')} footer={null} onCancel={onClose}>
       {modalContextHolder}
-      <Collapse
-        accordion
-        activeKey={activeKey}
-        onChange={setActiveKey}
-        items={[
-          {
-            key: '1',
-            label: 'Xray',
-            children: (
-              <>
-                <Alert
-                  type="info"
-                  className="mb-12"
-                  showIcon
-                  message="Heimdall Custom Xray Core is locked"
-                  description="Core switching from the panel is disabled to preserve Speed Limit, Upload/Download Limit, and Core-Level Connection Limit features."
-                />
-                <div className="version-list">
-                  <div className="version-list-item">
-                    <Tag color="green">Current Core</Tag>
-                    <Tag color="purple">{currentXrayVersion}</Tag>
-                  </div>
-                </div>
-              </>
-            ),
-          },
-          {
-            key: '2',
-            label: 'Geofiles',
-            children: (
-              <>
-                <div className="version-list">
-                  {GEOFILES.map((file, index) => (
-                    <div key={file} className="version-list-item">
-                      <Tag color={index % 2 === 0 ? 'purple' : 'green'}>{file}</Tag>
-                      <Tooltip title={t('update')}>
-                        <ReloadOutlined
-                          className="reload-icon"
-                          role="button"
-                          tabIndex={0}
-                          aria-label={t('update')}
-                          onClick={() => updateGeofile(file)}
-                          onKeyDown={activateOnKey(() => updateGeofile(file))}
+      <Spin aria-live="off" spinning={loading}>
+        <Collapse
+          accordion
+          activeKey={activeKey}
+          onChange={setActiveKey}
+          items={[
+            {
+              key: '1',
+              label: 'Xray',
+              children: (
+                <>
+                  <Alert
+                    type="warning"
+                    className="mb-12"
+                    title={t('pages.index.xraySwitchClickDesk')}
+                    showIcon
+                  />
+                  <div className="version-list">
+                    {versions.map((version, index) => (
+                      <div key={version} className="version-list-item">
+                        <Tag color={index % 2 === 0 ? 'purple' : 'green'}>{version}</Tag>
+                        <Radio
+                          checked={version === `v${status?.xray?.version}`}
+                          onClick={() => switchXrayVersion(version)}
                         />
-                      </Tooltip>
-                    </div>
-                  ))}
-                </div>
-                <div className="actions-row">
-                  <Button onClick={() => updateGeofile('')}>
-                    {t('pages.index.geofilesUpdateAll')}
-                  </Button>
-                </div>
-              </>
-            ),
-          },
-          {
-            key: '3',
-            label: t('pages.index.geodataTitle'),
-            children: (
-              <GeodataSection
-                active={activeKeyStr === '3'}
-                onBusy={onBusy}
-                onClose={onClose}
-              />
-            ),
-          },
-        ]}
-      />
+                      </div>
+                    ))}
+                  </div>
+                </>
+              ),
+            },
+            {
+              key: '2',
+              label: 'Geofiles',
+              children: (
+                <>
+                  <div className="version-list">
+                    {GEOFILES.map((file, index) => (
+                      <div key={file} className="version-list-item">
+                        <Tag color={index % 2 === 0 ? 'purple' : 'green'}>{file}</Tag>
+                        <Tooltip title={t('update')}>
+                          <ReloadOutlined
+                            className="reload-icon"
+                            role="button"
+                            tabIndex={0}
+                            aria-label={t('update')}
+                            onClick={() => updateGeofile(file)}
+                            onKeyDown={activateOnKey(() => updateGeofile(file))}
+                          />
+                        </Tooltip>
+                      </div>
+                    ))}
+                  </div>
+                  <div className="actions-row">
+                    <Button onClick={() => updateGeofile('')}>
+                      {t('pages.index.geofilesUpdateAll')}
+                    </Button>
+                  </div>
+                </>
+              ),
+            },
+            {
+              key: '3',
+              label: t('pages.index.geodataTitle'),
+              children: (
+                <GeodataSection active={activeKeyStr === '3'} onBusy={onBusy} onClose={onClose} />
+              ),
+            },
+          ]}
+        />
+      </Spin>
     </Modal>
   );
 }

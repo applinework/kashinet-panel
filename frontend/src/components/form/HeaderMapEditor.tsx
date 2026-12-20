@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Button, Input, Space } from 'antd';
 import { MinusOutlined, PlusOutlined } from '@ant-design/icons';
@@ -24,10 +24,7 @@ import { InputAddon } from '@/components/ui';
 
 export type HeaderMapMode = 'v1' | 'v2';
 
-export type HeaderMapValue =
-  | Record<string, string>
-  | Record<string, string[]>
-  | undefined;
+export type HeaderMapValue = Record<string, string> | Record<string, string[]> | undefined;
 
 interface HeaderRow {
   name: string;
@@ -38,8 +35,6 @@ interface HeaderMapEditorProps {
   mode: HeaderMapMode;
   value?: HeaderMapValue;
   onChange?: (next: Record<string, string> | Record<string, string[]>) => void;
-  variant?: 'default' | 'profile';
-  label?: ReactNode;
 }
 
 function mapToRows(value: HeaderMapValue): HeaderRow[] {
@@ -57,7 +52,10 @@ function mapToRows(value: HeaderMapValue): HeaderRow[] {
   return out;
 }
 
-function rowsToMap(rows: HeaderRow[], mode: HeaderMapMode): Record<string, string> | Record<string, string[]> {
+function rowsToMap(
+  rows: HeaderRow[],
+  mode: HeaderMapMode,
+): Record<string, string> | Record<string, string[]> {
   if (mode === 'v1') {
     const map: Record<string, string> = {};
     for (const r of rows) {
@@ -76,13 +74,7 @@ function rowsToMap(rows: HeaderRow[], mode: HeaderMapMode): Record<string, strin
   return map;
 }
 
-export default function HeaderMapEditor({
-  mode,
-  value,
-  onChange,
-  variant = 'default',
-  label,
-}: HeaderMapEditorProps) {
+export default function HeaderMapEditor({ mode, value, onChange }: HeaderMapEditorProps) {
   const { t } = useTranslation();
   // Local state holds rows including blanks. Without it, addRow() would
   // append a {name:'', value:''} that rowsToMap immediately filters out
@@ -125,55 +117,6 @@ export default function HeaderMapEditor({
     commit(next);
   }
 
-  if (variant === 'profile') {
-    return (
-      <div className="ext-proxy-header-editor">
-        <div className="ext-proxy-header-editor__toolbar">
-          {label != null && (
-            <span className="ext-proxy-header-editor__title">{label}</span>
-          )}
-          <Button
-            className="ext-proxy-header-editor__add"
-            size="small"
-            icon={<PlusOutlined />}
-            onClick={addRow}
-          >
-            {t('add')}
-          </Button>
-        </div>
-
-        {rows.length > 0 && (
-          <div className="ext-proxy-header-editor__rows">
-            {rows.map((row, idx) => (
-              <div className="ext-proxy-header-editor__row" key={idx}>
-                <Input
-                  className="ext-proxy-header-editor__name"
-                  value={row.name}
-                  placeholder="Name"
-                  aria-label={`Header name ${idx + 1}`}
-                  onChange={(e) => setRow(idx, { name: e.target.value })}
-                />
-                <Input
-                  className="ext-proxy-header-editor__value"
-                  value={row.value}
-                  placeholder="Value"
-                  aria-label={`Header value ${idx + 1}`}
-                  onChange={(e) => setRow(idx, { value: e.target.value })}
-                />
-                <Button
-                  className="ext-proxy-header-editor__remove"
-                  aria-label={t('remove')}
-                  icon={<MinusOutlined />}
-                  onClick={() => removeRow(idx)}
-                />
-              </div>
-            ))}
-          </div>
-        )}
-      </div>
-    );
-  }
-
   return (
     <>
       {rows.map((row, idx) => (
@@ -182,17 +125,23 @@ export default function HeaderMapEditor({
           <Input
             value={row.name}
             placeholder="Name"
+            aria-label={t('pages.inbounds.form.headerName')}
             onChange={(e) => setRow(idx, { name: e.target.value })}
           />
           <Input
             value={row.value}
             placeholder="Value"
+            aria-label={t('pages.inbounds.form.headerValue')}
             onChange={(e) => setRow(idx, { value: e.target.value })}
           />
-          <Button aria-label={t('remove')} icon={<MinusOutlined />} onClick={() => removeRow(idx)} />
+          <Button
+            aria-label={t('remove')}
+            icon={<MinusOutlined aria-hidden />}
+            onClick={() => removeRow(idx)}
+          />
         </Space.Compact>
       ))}
-      <Button size="small" type="primary" icon={<PlusOutlined />} onClick={addRow}>
+      <Button size="small" type="primary" icon={<PlusOutlined aria-hidden />} onClick={addRow}>
         Add
       </Button>
     </>

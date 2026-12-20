@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/mcp"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/middleware"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/service"
@@ -24,87 +25,65 @@ type APIController struct {
 	settingController     *SettingController
 	xraySettingController *XraySettingController
 	userService           panel.UserService
-	apiTokenService       panel.ApiTokenService
 	settingService        service.SettingService
-	apiGroup              *gin.RouterGroup
+	apiTokenService       panel.ApiTokenService
 	Tgbot                 tgbot.Tgbot
 }
 
 // NewAPIController creates a new APIController instance and initializes its routes.
-func NewAPIController(g *gin.RouterGroup) *APIController {
+// router is the full engine; MCP tool calls re-enter it as ordinary API requests.
+func NewAPIController(g *gin.RouterGroup, router http.Handler) *APIController {
 	a := &APIController{}
-	a.initRouter(g)
+	a.initRouter(g, router)
 	return a
 }
 
-func parseBearerCredential(header string) (string, bool) {
-	parts := strings.Fields(header)
-	if len(parts) != 2 || !strings.EqualFold(parts[0], "Bearer") || parts[1] == "" {
-		return "", false
+// requireMCPEnabled hides the MCP endpoint until the operator turns it on: it hands
+// a token's whole API reach to whatever agent holds that token.
+func (a *APIController) requireMCPEnabled(c *gin.Context) {
+	if enabled, err := a.settingService.GetMcpEnable(); err != nil || !enabled {
+		c.AbortWithStatus(http.StatusNotFound)
+		return
 	}
-	return parts[1], true
-}
-
-func (a *APIController) setAuthenticatedAPIPrincipal(c *gin.Context, auth *panel.ApiTokenAuthentication) bool {
-	if auth == nil {
-		return false
-	}
-	user := auth.Subject
-	if user == nil {
-		var err error
-		user, err = a.userService.GetFirstUser()
-		if err != nil || user == nil {
-			return false
-		}
-	}
-	session.SetAPIAuthPrincipal(c, user, &session.APIAuthPrincipal{
-		TokenId:   auth.TokenId,
-		TokenName: auth.TokenName,
-		Kind:      auth.Kind,
-		Scopes:    auth.Scopes,
-	})
-	c.Set("api_authed", true)
-	return true
+	c.Next()
 }
 
 func (a *APIController) checkAPIAuth(c *gin.Context) {
-	// A verified client certificate (a completed mTLS handshake) authenticates
-	// the caller as a trusted service principal. Fail closed if the panel has no
-	// owner user instead of setting api_authed without a usable identity.
-	if c.Request.TLS != nil && len(c.Request.TLS.VerifiedChains) > 0 {
-		u, err := a.userService.GetFirstUser()
-		if err != nil || u == nil {
-			c.AbortWithStatus(http.StatusUnauthorized)
-			return
+	setAuthenticated := func(scope string) {
+		if u, err := a.userService.GetFirstUser(); err == nil {
+			session.SetAPIAuthUser(c, u)
 		}
-		session.SetAPIAuthPrincipal(c, u, &session.APIAuthPrincipal{
-			Kind:   session.APIAuthPrincipalKindMTLS,
-			Scopes: []string{"*"},
-		})
 		c.Set("api_authed", true)
+		c.Set("api_token_scope", scope)
+	}
+	matchedScope := ""
+	if after, ok := strings.CutPrefix(c.GetHeader("Authorization"), "Bearer "); ok {
+		if row, matched := a.apiTokenService.MatchToken(after); matched {
+			matchedScope = row.Scope
+		}
+	}
+	// Verified mTLS keeps its historical node-sync identity. Only an explicit
+	// node-admin bearer elevates it to panel-administration authority.
+	if c.Request.TLS != nil && len(c.Request.TLS.VerifiedChains) > 0 {
+		scope := model.ApiScopeNodeSync
+		if matchedScope == model.ApiScopeNodeAdmin {
+			scope = model.ApiScopeNodeAdmin
+		}
+		setAuthenticated(scope)
 		c.Next()
 		return
 	}
-
-	// An explicit Authorization header always wins over a browser cookie. A
-	// malformed, expired, revoked, or otherwise invalid Bearer credential must
-	// not silently fall back to an authenticated browser session.
-	authorization := c.GetHeader("Authorization")
-	if authorization != "" {
-		token, ok := parseBearerCredential(authorization)
-		if ok {
-			auth, err := a.apiTokenService.Authenticate(token)
-			if err == nil && a.setAuthenticatedAPIPrincipal(c, auth) {
-				c.Next()
-				return
-			}
-		}
-		c.AbortWithStatus(http.StatusUnauthorized)
+	if matchedScope != "" {
+		setAuthenticated(matchedScope)
+		c.Next()
 		return
 	}
-
 	if !session.IsLogin(c) {
-		if c.GetHeader("X-Requested-With") == "XMLHttpRequest" {
+		// A presented Bearer token is not an anonymous scan: return 401 so
+		// callers can distinguish a bad/disabled token from a wrong base path
+		// (NoRoute still 404s). XHR keeps 401; bare unauthenticated stays 404.
+		authHdr := c.GetHeader("Authorization")
+		if strings.HasPrefix(authHdr, "Bearer ") || c.GetHeader("X-Requested-With") == "XMLHttpRequest" {
 			c.AbortWithStatus(http.StatusUnauthorized)
 		} else {
 			c.AbortWithStatus(http.StatusNotFound)
@@ -114,24 +93,133 @@ func (a *APIController) checkAPIAuth(c *gin.Context) {
 	c.Next()
 }
 
-// initRouter sets up the API routes for inbounds, server, and other endpoints.
-func (a *APIController) initRouter(g *gin.RouterGroup) {
-	a.initCustomPanelRouter(g)
-	// Strict-B authority has its own node-bound HMAC authentication and must
-	// remain reachable before the regular browser/API-token middleware.
-	NewStrictIPLimitAuthorityController(g.Group("/panel/ip-limit/v1"))
+// monitorScopeAllow exposes only status/metrics routes without sensitive data.
+// Keys are route patterns relative to /panel/api.
+var monitorScopeAllow = map[string]struct{}{
+	"/server/status":                              {},
+	"/server/cpuHistory/:bucket":                  {},
+	"/server/history/:metric/:bucket":             {},
+	"/server/overviewHistory/:bucket":             {},
+	"/server/xrayMetricsState":                    {},
+	"/server/xrayMetricsHistory/:metric/:bucket":  {},
+	"/server/xrayObservatory":                     {},
+	"/server/xrayObservatoryHistory/:tag/:bucket": {},
+	"/server/getXrayVersion":                      {},
+	"/server/getPanelUpdateInfo":                  {},
+	"/nodes/history/:id/:metric/:bucket":          {},
+}
 
+// nodeSyncScopeAllow is the node-sync route/method allowlist relative to
+// /panel/api; Gin patterns prevent concrete parameters broadening authority.
+var nodeSyncScopeAllow = map[string]map[string]struct{}{
+	"/server/status":               {http.MethodGet: {}},
+	"/inbounds/list":               {http.MethodGet: {}},
+	"/inbounds/trafficSnapshot":    {http.MethodGet: {}},
+	"/inbounds/add":                {http.MethodPost: {}},
+	"/inbounds/del/:id":            {http.MethodPost: {}},
+	"/inbounds/update/:id":         {http.MethodPost: {}},
+	"/inbounds/:id/subSortIndex":   {http.MethodPost: {}},
+	"/clients/add":                 {http.MethodPost: {}},
+	"/clients/del/:email":          {http.MethodPost: {}},
+	"/clients/del":                 {http.MethodPost: {}},
+	"/clients/:email/detach":       {http.MethodPost: {}},
+	"/clients/update/:email":       {http.MethodPost: {}},
+	"/clients/update":              {http.MethodPost: {}},
+	"/server/restartXrayService":   {http.MethodPost: {}},
+	"/server/getWebCertFiles":      {http.MethodGet: {}},
+	"/server/descendants":          {http.MethodGet: {}},
+	"/clients/resetTraffic/:email": {http.MethodPost: {}},
+	"/clients/bulkResetTraffic":    {http.MethodPost: {}},
+	"/inbounds/resetAllTraffics":   {http.MethodPost: {}},
+	"/inbounds/:id/resetTraffic":   {http.MethodPost: {}},
+	"/clients/onlinesByGuid":       {http.MethodPost: {}},
+	"/clients/onlines":             {http.MethodPost: {}},
+	"/clients/lastOnline":          {http.MethodPost: {}},
+	"/clients/activeInbounds":      {http.MethodPost: {}},
+	"/inbounds/pushClientTraffics": {http.MethodPost: {}},
+	"/server/clientIps":            {http.MethodGet: {}, http.MethodPost: {}},
+	"/clients/clientIpsByGuid":     {http.MethodPost: {}},
+	"/hosts/list":                  {http.MethodGet: {}},
+}
+
+var nodeAdminScopeAllow = map[string]map[string]struct{}{
+	"/server/updatePanel":   {http.MethodPost: {}},
+	"/setting/restartPanel": {http.MethodPost: {}},
+}
+
+func scopeAllows(allow map[string]map[string]struct{}, path, method string) bool {
+	methods, exists := allow[path]
+	if !exists {
+		return false
+	}
+	_, exists = methods[method]
+	return exists
+}
+
+// enforceTokenScope applies explicit allowlists to restricted API tokens.
+// Admin tokens and session-login users retain their existing behavior.
+func (a *APIController) enforceTokenScope(c *gin.Context) {
+	scopeVal, ok := c.Get("api_token_scope")
+	if !ok {
+		c.Next()
+		return
+	}
+	scope, _ := scopeVal.(string)
+	if scope == model.ApiScopeAdmin {
+		c.Next()
+		return
+	}
+	deny := func() {
+		c.AbortWithStatusJSON(http.StatusForbidden, gin.H{
+			"success": false,
+			"msg":     "this API token is not permitted to access this endpoint",
+		})
+	}
+	rel := relAPIPath(c.FullPath())
+	switch scope {
+	case model.ApiScopeMonitor:
+		if _, allowed := monitorScopeAllow[rel]; allowed && (c.Request.Method == http.MethodGet || c.Request.Method == http.MethodHead) {
+			c.Next()
+			return
+		}
+	case model.ApiScopeNodeSync:
+		if scopeAllows(nodeSyncScopeAllow, rel, c.Request.Method) {
+			c.Next()
+			return
+		}
+	case model.ApiScopeNodeAdmin:
+		if scopeAllows(nodeSyncScopeAllow, rel, c.Request.Method) || scopeAllows(nodeAdminScopeAllow, rel, c.Request.Method) {
+			c.Next()
+			return
+		}
+	default:
+		deny()
+		return
+	}
+	deny()
+}
+
+func relAPIPath(fullPath string) string {
+	const marker = "/panel/api"
+	_, after, ok := strings.Cut(fullPath, marker)
+	if !ok {
+		return ""
+	}
+	return after
+}
+
+// initRouter sets up the API routes for inbounds, server, and other endpoints.
+func (a *APIController) initRouter(g *gin.RouterGroup, router http.Handler) {
 	// Main API group
 	api := g.Group("/panel/api")
 	api.Use(a.checkAPIAuth)
-	// Delegated tokens are default-deny and may reach only explicitly scoped
-	// routes. Browser sessions, legacy service tokens, and mTLS keep their
-	// existing behavior inside the middleware.
-	api.Use(enforceDelegatedAPIScope())
+	api.Use(a.enforceTokenScope)
 	// Decode + verify the node config envelope (zstd + X-Config-Sha256) and
 	// advertise support, before CSRF/handlers read the body.
 	api.Use(middleware.ConfigEnvelopeMiddleware())
-	api.Use(middleware.CSRFMiddleware())
+	api.Use(middleware.CSRFMiddleware(getRemoteIp))
+
+	api.GET("/openapi.json", ServeOpenAPISpec)
 
 	// Inbounds API
 	inbounds := api.Group("/inbounds")
@@ -141,12 +229,6 @@ func (a *APIController) initRouter(g *gin.RouterGroup) {
 	NewClientController(clients)
 	NewGroupController(clients)
 
-	admins := api.Group("/admins")
-	NewAdminController(admins)
-
-	adminRoles := api.Group("/admin-roles")
-	NewAdminRoleController(adminRoles)
-
 	// Server API
 	server := api.Group("/server")
 	a.serverController = NewServerController(server)
@@ -154,6 +236,12 @@ func (a *APIController) initRouter(g *gin.RouterGroup) {
 	// Nodes API — multi-panel management
 	nodes := api.Group("/nodes")
 	a.nodeController = NewNodeController(nodes)
+
+	// Admins & Admin Roles API (Reseller / Multi-Admin RBAC)
+	admins := api.Group("/admins")
+	NewAdminController(admins)
+	adminRoles := api.Group("/admin-roles")
+	NewAdminRoleController(adminRoles)
 
 	// Hosts API — per-inbound override endpoints for subscription links
 	hosts := api.Group("/hosts")
@@ -165,27 +253,15 @@ func (a *APIController) initRouter(g *gin.RouterGroup) {
 	a.settingController = NewSettingController(api)
 	a.xraySettingController = NewXraySettingController(api)
 
+	// Subscription balancers — client-side balancers for the JSON sub output
+	NewSubBalancerController(api)
+
+	// REALITY watch — spare targets and automatic replacement per REALITY inbound
+	NewRealityWatchController(api.Group("/realityWatch"))
+
 	// Extra routes
 	api.POST("/backuptotgbot", a.BackuptoTgbot)
-	a.apiGroup = api
-}
-
-func (a *APIController) requireMCPEnabled(c *gin.Context) {
-	if enabled, err := a.settingService.GetMcpEnable(); err != nil || !enabled {
-		c.AbortWithStatus(http.StatusNotFound)
-		return
-	}
-	c.Next()
-}
-
-// RegisterMCP mounts the Streamable HTTP MCP endpoint (/panel/api/mcp) on the API group.
-func (a *APIController) RegisterMCP(router http.Handler) {
-	if a.apiGroup == nil || router == nil {
-		return
-	}
-	mcpHandler := gin.WrapH(mcp.NewHandler(router))
-	a.apiGroup.POST(mcp.Path, a.requireMCPEnabled, mcpHandler)
-	a.apiGroup.GET(mcp.Path, a.requireMCPEnabled, mcpHandler)
+	api.POST(mcp.Path, a.requireMCPEnabled, gin.WrapH(mcp.NewHandler(router)))
 }
 
 // BackuptoTgbot sends a backup of the panel data to Telegram bot admins.

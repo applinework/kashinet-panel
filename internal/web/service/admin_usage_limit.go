@@ -151,16 +151,20 @@ func (s *InboundService) SyncAndEnforceAdminUsageLimits() (bool, bool, error) {
 		}
 
 		if adminUsageRoleFeatureEnabled(&role, "disconnectUsersWhenLimited") {
-			restart, disabled, err := s.DisableClientsByOwnerAdminID(user.Id)
-			if err != nil {
-				return needRestart, clientsDisabled, err
+			res := db.Model(&model.ClientRecord{}).
+				Where("owner_admin_id = ? AND enable = ?", user.Id, true).
+				Updates(map[string]any{
+					"enable":                    false,
+					"disabled_by_owner_admin_id": user.Id,
+				})
+			if res.Error != nil {
+				return needRestart, clientsDisabled, res.Error
 			}
+			disabled := int(res.RowsAffected)
 			if disabled > 0 {
 				clientsDisabled = true
-				logger.Warning("Admin usage limit reached; disabled owned clients for admin:", user.Username, "disabled:", disabled)
-			}
-			if restart {
 				needRestart = true
+				logger.Warning("Admin usage limit reached; disabled owned clients for admin:", user.Username, "disabled:", disabled)
 			}
 		}
 

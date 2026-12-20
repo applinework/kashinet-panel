@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"sync"
+	"time"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
@@ -86,6 +87,22 @@ func (s *NodeService) ClearDescendants(nodeID int) {
 	nodeDescendantsMu.Unlock()
 }
 
+// RetainEnabledNodeDescendants drops sub-nodes learned from nodes the heartbeat no
+// longer probes: disabled ones it skips, deleted ones missing from nodes.
+func (s *NodeService) RetainEnabledNodeDescendants(nodes []*model.Node) {
+	enabled := make(map[int]bool, len(nodes))
+	for _, n := range nodes {
+		enabled[n.Id] = n.Enable
+	}
+	nodeDescendantsMu.Lock()
+	for nodeID := range nodeDescendantsCache {
+		if !enabled[nodeID] {
+			delete(nodeDescendantsCache, nodeID)
+		}
+	}
+	nodeDescendantsMu.Unlock()
+}
+
 func cachedDescendants() []model.NodeSummary {
 	nodeDescendantsMu.RLock()
 	defer nodeDescendantsMu.RUnlock()
@@ -101,9 +118,9 @@ func cachedDescendants() []model.NodeSummary {
 // it physically hosts (#4983). Direct nodes carry the master's own GUID as
 // ParentGuid; a transitive node carries its parent node's GUID. Transitive
 // nodes are read-only projections (Id == 0). Used by the Nodes page and the
-// heartbeat broadcast — never for probing/syncing, which stay on GetAll.
+// heartbeat broadcast — never for probing/syncing, which stay on ListOperational.
 func (s *NodeService) GetNodeTree() ([]*model.Node, error) {
-	nodes, err := s.GetAll()
+	nodes, err := s.ListOperational()
 	if err != nil {
 		return nodes, err
 	}
@@ -147,14 +164,35 @@ func (s *NodeService) GetNodeTree() ([]*model.Node, error) {
 		})
 	}
 	if len(transitive) == 0 {
+		if len(nodes) > 0 {
+			s.enrichDashboardStats(database.GetDB(), nodes)
+		}
 		return nodes, nil
 	}
 
+	if len(nodes) > 0 {
+		s.populateClientCounts(database.GetDB(), nodes)
+	}
 	all := make([]*model.Node, 0, len(nodes)+len(transitive))
 	all = append(all, nodes...)
 	all = append(all, transitive...)
 	s.recountByGuid(all, selfGuid)
 	return all, nil
+}
+
+func (s *NodeService) GetNodeTreeView() ([]*NodeView, error) {
+	nodes, err := s.GetNodeTree()
+	if err != nil {
+		return nil, err
+	}
+	views := toNodeViews(nodes)
+	now := time.Now()
+	for _, view := range views {
+		if view.LastHeartbeat > 0 && !view.Transitive {
+			view.HeartbeatAgeMillis = new(max(0, now.Sub(time.Unix(view.LastHeartbeat, 0)).Milliseconds()))
+		}
+	}
+	return views, nil
 }
 
 // recountByGuid recomputes InboundCount/OnlineCount/DepletedCount for every node
@@ -230,10 +268,13 @@ func (s *NodeService) recountByGuid(nodes []*model.Node, selfGuid string) {
 	}
 
 	onlineByGuid := s.onlineEmailsByGuid()
+	onlineTotals := (&InboundService{}).GetNodeOnlineTotals()
 	for _, n := range nodes {
 		guid := effectiveNodeGuid(n, ambiguous)
 		n.InboundCount = inboundCountByGuid[guid]
 		n.OnlineCount = len(onlineByGuid[guid])
+		// Keyed by node id, so a transitive sub-node (id 0) never has one.
+		n.OnlineTotalCount = onlineTotals[n.Id]
 		n.DepletedCount = depletedByGuid[guid]
 		n.DisabledCount = disabledByGuid[guid]
 		n.ActiveCount = activeByGuid[guid]

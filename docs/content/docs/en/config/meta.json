@@ -6,9 +6,13 @@
     "ssl-certificates",
     "inbounds",
     "reality",
+    "amneziawg",
+    "tuic",
+    "masque",
     "transports",
     "clients",
     "subscription",
+    "routing-profiles",
     "share-links"
   ]
 }

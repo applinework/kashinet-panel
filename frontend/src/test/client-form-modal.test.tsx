@@ -5,8 +5,8 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import ClientFormModal from '@/pages/clients/ClientFormModal';
 import { renderWithProviders } from './test-utils';
 
-// ClientFormModal uses react-query-backed server state, so it needs a
-// QueryClientProvider on top of the shared ThemeProvider wrapper.
+// ClientFormModal reads server state via react-query (useFail2banStatusQuery),
+// so it needs a QueryClientProvider on top of the shared ThemeProvider wrapper.
 function renderModal() {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   renderWithProviders(
@@ -24,15 +24,17 @@ function renderModal() {
 }
 
 function openCredentialsTab() {
-  const tab = Array.from(document.querySelectorAll('.ant-tabs-tab'))
-    .find((t) => (t.textContent ?? '').trim() === 'Credentials');
+  const tab = Array.from(document.querySelectorAll('.ant-tabs-tab')).find(
+    (t) => (t.textContent ?? '').trim() === 'Credentials',
+  );
   if (!tab) throw new Error('Credentials tab not found');
   fireEvent.click(tab);
 }
 
 function tooltipIconForLabel(label: string): HTMLElement {
-  const labelEl = Array.from(document.querySelectorAll('.ant-form-item-label label'))
-    .find((l) => (l.textContent ?? '').trim() === label);
+  const labelEl = Array.from(document.querySelectorAll('.ant-form-item-label label')).find(
+    (l) => (l.textContent ?? '').trim() === label,
+  );
   const item = labelEl?.closest('.ant-form-item') as HTMLElement | null;
   if (!item) throw new Error(`Form item not found for label: ${label}`);
   const tip = item.querySelector('.ant-form-item-tooltip') as HTMLElement | null;
@@ -41,7 +43,7 @@ function tooltipIconForLabel(label: string): HTMLElement {
 }
 
 describe('ClientFormModal credential tooltips', () => {
-  it('explains that the Password field is only consumed by Trojan/Shadowsocks', async () => {
+  it('explains which protocols consume the Password field', async () => {
     renderModal();
     openCredentialsTab();
 
@@ -50,7 +52,7 @@ describe('ClientFormModal credential tooltips', () => {
 
     await waitFor(() => {
       expect(document.body.textContent).toContain(
-        'Only used by Trojan and Shadowsocks clients; ignored for VLESS, VMess, Hysteria, and WireGuard.',
+        'Used by Trojan, Shadowsocks, TUIC, and MASQUE clients; ignored for VLESS, VMess, Hysteria, and WireGuard.',
       );
     });
   });
