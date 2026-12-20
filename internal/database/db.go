@@ -149,6 +149,52 @@ func migrateClientKeepAliveRangeColumn() error {
 	return migrator.AddColumn(&model.ClientRecord{}, "KeepAliveRange")
 }
 
+func migrateAdminRolesSchemaAdditive() error {
+	if !db.Migrator().HasTable(&model.AdminRole{}) {
+		return db.AutoMigrate(&model.AdminRole{})
+	}
+	fields := []string{
+		"Name",
+		"Slug",
+		"BuiltIn",
+		"OwnerRole",
+		"PermissionsJSON",
+		"LimitsJSON",
+		"FeaturesJSON",
+		"AccessJSON",
+		"CreatedAt",
+		"UpdatedAt",
+	}
+	for _, f := range fields {
+		if db.Migrator().HasColumn(&model.AdminRole{}, f) {
+			continue
+		}
+		if err := db.Migrator().AddColumn(&model.AdminRole{}, f); err != nil {
+			return fmt.Errorf("add admin_roles.%s: %w", f, err)
+		}
+	}
+	return nil
+}
+
+func migrateResellerExtensionColumns() error {
+	if db.Migrator().HasTable(&model.Inbound{}) && !db.Migrator().HasColumn(&model.Inbound{}, "UsageMultiplier") {
+		if err := db.Migrator().AddColumn(&model.Inbound{}, "UsageMultiplier"); err != nil {
+			return fmt.Errorf("add inbounds.usage_multiplier: %w", err)
+		}
+	}
+	if db.Migrator().HasTable(&model.ClientRecord{}) {
+		for _, f := range []string{"OwnerAdminId", "DisabledByOwnerAdminId", "CreatedByAdminId"} {
+			if db.Migrator().HasColumn(&model.ClientRecord{}, f) {
+				continue
+			}
+			if err := db.Migrator().AddColumn(&model.ClientRecord{}, f); err != nil {
+				return fmt.Errorf("add clients.%s: %w", f, err)
+			}
+		}
+	}
+	return nil
+}
+
 func migrateUsersSchemaAdditive() error {
 	if !db.Migrator().HasTable(&model.User{}) {
 		return db.AutoMigrate(&model.User{})
@@ -308,6 +354,9 @@ func initModels() error {
 	if err := migrateApiTokenDelegationSchema(); err != nil {
 		return err
 	}
+	if err := migrateResellerExtensionColumns(); err != nil {
+		return err
+	}
 	if err := migrateClientKeepAliveRangeColumn(); err != nil {
 		return err
 	}
@@ -334,6 +383,13 @@ func initModels() error {
 		if _, isUser := mdl.(*model.User); isUser {
 			if err := migrateUsersSchemaAdditive(); err != nil {
 				log.Printf("Error migrating users schema: %v", err)
+				return err
+			}
+			continue
+		}
+		if _, isAdminRole := mdl.(*model.AdminRole); isAdminRole {
+			if err := migrateAdminRolesSchemaAdditive(); err != nil {
+				log.Printf("Error migrating admin_roles schema: %v", err)
 				return err
 			}
 			continue
