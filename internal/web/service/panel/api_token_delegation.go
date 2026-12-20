@@ -21,16 +21,16 @@ const (
 type ApiTokenCreateOptions struct {
 	Name             string
 	Kind             string
-	SubjectAdminId   *int
-	CreatedByAdminId *int
+	SubjectAdminId   int
+	CreatedByAdminId int
 	Scopes           []string
 	ExpiresAt        int64
 }
 
-func (s *ApiTokenService) CreateWithOptions(opts ApiTokenCreateOptions) (*model.ApiToken, string, error) {
+func (s *ApiTokenService) CreateWithOptions(opts ApiTokenCreateOptions) (string, error) {
 	name := strings.TrimSpace(opts.Name)
 	if name == "" {
-		return nil, "", errors.New("api token name is required")
+		return "", errors.New("api token name is required")
 	}
 	kind := strings.TrimSpace(opts.Kind)
 	if kind == "" {
@@ -38,7 +38,7 @@ func (s *ApiTokenService) CreateWithOptions(opts ApiTokenCreateOptions) (*model.
 	}
 	raw := make([]byte, 32)
 	if _, err := rand.Read(raw); err != nil {
-		return nil, "", err
+		return "", err
 	}
 	plaintext := hex.EncodeToString(raw)
 	sum := sha256.Sum256([]byte(plaintext))
@@ -51,19 +51,29 @@ func (s *ApiTokenService) CreateWithOptions(opts ApiTokenCreateOptions) (*model.
 		}
 	}
 
+	var subjectPtr, creatorPtr *int
+	if opts.SubjectAdminId > 0 {
+		v := opts.SubjectAdminId
+		subjectPtr = &v
+	}
+	if opts.CreatedByAdminId > 0 {
+		v := opts.CreatedByAdminId
+		creatorPtr = &v
+	}
+
 	row := &model.ApiToken{
 		Name:             name,
 		Token:            hash,
 		Kind:             kind,
-		SubjectAdminId:   opts.SubjectAdminId,
-		CreatedByAdminId: opts.CreatedByAdminId,
+		SubjectAdminId:   subjectPtr,
+		CreatedByAdminId: creatorPtr,
 		ScopesJSON:       scopesJSON,
 		Scope:            model.ApiScopeAdmin,
 		ExpiresAt:        opts.ExpiresAt,
 		Enabled:          true,
 	}
 	if err := database.GetDB().Create(row).Error; err != nil {
-		return nil, "", err
+		return "", err
 	}
-	return row, plaintext, nil
+	return plaintext, nil
 }

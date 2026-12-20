@@ -70,6 +70,22 @@ func IsServiceAPIAuth(c *gin.Context) bool {
 	return principal.Kind == model.ApiTokenKindService || principal.Kind == APIAuthPrincipalKindMTLS
 }
 
+func APIAuthScopeAllowed(c *gin.Context, required string) bool {
+	principal := GetAPIAuthPrincipal(c)
+	if principal == nil {
+		return false
+	}
+	if principal.Kind == model.ApiTokenKindService || principal.Kind == APIAuthPrincipalKindMTLS {
+		return true
+	}
+	for _, s := range principal.Scopes {
+		if s == "*" || s == required {
+			return true
+		}
+	}
+	return false
+}
+
 func init() {
 	gob.Register(model.User{})
 }
