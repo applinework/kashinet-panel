@@ -62,3 +62,14 @@ jobs:
           else
             gh release create latest heimdall-custom-linux-amd64.tar.gz --title "KashiNet Panel (Latest)" --notes "Automated linux-amd64 build."
           fi
+
+      - name: Publish v3.12.0-reseller Pre-Release Asset
+        if: github.ref == 'refs/heads/v3.12.0-reseller'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if gh release view v3.12.0-reseller >/dev/null 2>&1; then
+            gh release upload v3.12.0-reseller heimdall-custom-linux-amd64.tar.gz --clobber
+          else
+            gh release create v3.12.0-reseller heimdall-custom-linux-amd64.tar.gz --prerelease --title "KashiNet Panel v3.12.0-reseller (Test)" --notes "Automated linux-amd64 build from v3.12.0-reseller branch."
+          fi
