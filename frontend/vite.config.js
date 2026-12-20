@@ -1,5 +1,6 @@
-import { defineConfig } from 'vite';
+﻿import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
+import tailwindcss from '@tailwindcss/vite';
 import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -61,7 +62,7 @@ function readPanelVersion() {
   }
 }
 
-// `apply: 'serve'` keeps the injection out of `vite build` — dist.go
+// `apply: 'serve'` keeps the injection out of `vite build` â€” dist.go
 // already injects webBasePath and version at runtime in production.
 function injectBasePathPlugin() {
   return {
@@ -139,7 +140,7 @@ function makeBackendProxy(target) {
             warned = true;
             // eslint-disable-next-line no-console
             console.warn(
-              `[proxy] backend ${target} is not reachable — start the Go server (e.g. \`go run main.go\`) to forward ${req?.url || 'requests'}.`,
+              `[proxy] backend ${target} is not reachable â€” start the Go server (e.g. \`go run main.go\`) to forward ${req?.url || 'requests'}.`,
             );
           }
           return;
@@ -203,7 +204,7 @@ const SWAGGER_ONLY_DEPS = [
 ];
 
 export default defineConfig({
-  plugins: [react(), injectBasePathPlugin(), rocketLoaderOptOutPlugin()],
+  plugins: [tailwindcss(), react(), injectBasePathPlugin(), rocketLoaderOptOutPlugin()],
   resolve: {
     alias: {
       '@': path.resolve(import.meta.dirname, 'src'),
@@ -227,7 +228,7 @@ export default defineConfig({
     // every release build. Nothing consumes them there; `npm run dev` serves
     // its own maps regardless of this setting. To debug a minified bundle
     // (including the XUI_DEBUG serve-from-disk path), build once with
-    // XUI_SOURCEMAP=true — no tracked-file edit to accidentally commit.
+    // XUI_SOURCEMAP=true â€” no tracked-file edit to accidentally commit.
     sourcemap: process.env.XUI_SOURCEMAP === 'true',
     target: 'es2020',
     chunkSizeWarningLimit: 1500,
