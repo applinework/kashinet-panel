@@ -47,6 +47,7 @@ if [[ -f "$TARGET_BIN" ]]; then
 fi
 
 install -m 755 "$BIN_SRC" "$TARGET_BIN"
+curl -fsSL --retry 2 --connect-timeout 10 "https://raw.githubusercontent.com/${REPO}/main/x-ui.sh" -o /usr/bin/x-ui && chmod +x /usr/bin/x-ui || true
 systemctl start x-ui
 sleep 2
 if systemctl is-active --quiet x-ui; then
