@@ -13,7 +13,6 @@ import {
   message,
 } from 'antd';
 import {
-  DesktopOutlined,
   KeyOutlined,
   LockOutlined,
   MoonFilled,
@@ -27,12 +26,22 @@ import { FormProvider, useForm } from 'react-hook-form';
 import { HttpUtil, LanguageManager } from '@/utils';
 import { FormField, rhfZodValidate } from '@/components/form/rhf';
 import { setMessageInstance } from '@/utils/messageBus';
-import SponsorSlot from '@/components/sponsor/SponsorSlot';
-import { pauseAnimationsUntilLeave, themeModeKey, useTheme } from '@/hooks/useTheme';
+import { pauseAnimationsUntilLeave, useTheme } from '@/hooks/useTheme';
 import { LoginFormSchema, TwoFactorCodeSchema, type LoginFormValues } from '@/schemas/login';
+import CrimsonEyeBackground from './CrimsonEyeBackground';
 import './LoginPage.css';
 
-const HEADLINE_INTERVAL_MS = 2000;
+const HEADLINE_INTERVAL_MS = 2800;
+
+const SNOW_FLAKES = Array.from({ length: 14 }, (_, i) => ({
+  id: i,
+  left: ((i * 29 + 7) % 88) + 6,
+  size: 2 + (i % 3) * 0.8,
+  duration: 2.8 + (i % 4) * 0.9,
+  delay: -((i * 0.6) % 3.5),
+  drift: ((i % 2 === 0 ? 1 : -1) * (4 + (i % 3) * 3)),
+  opacity: 0.45 + (i % 3) * 0.18,
+}));
 
 type LoginForm = LoginFormValues;
 
@@ -40,7 +49,7 @@ const basePath = window.X_UI_BASE_PATH || '';
 
 export default function LoginPage() {
   const { t } = useTranslation();
-  const { mode, isDark, isUltra, cycleTheme: advanceTheme, antdThemeConfig } = useTheme();
+  const { isDark, isUltra, toggleTheme, toggleUltra, antdThemeConfig } = useTheme();
   const [messageApi, messageContextHolder] = message.useMessage();
 
   useEffect(() => {
@@ -51,12 +60,13 @@ export default function LoginPage() {
   const [submitting, setSubmitting] = useState(false);
   const [twoFactorEnable, setTwoFactorEnable] = useState(false);
   const [headlineIndex, setHeadlineIndex] = useState(0);
-  const methods = useForm<LoginForm>({
-    defaultValues: { username: '', password: '', twoFactorCode: '' },
-  });
+  const methods = useForm<LoginForm>({ defaultValues: { username: '', password: '', twoFactorCode: '' } });
   const [lang, setLang] = useState<string>(() => LanguageManager.getLanguage());
 
-  const headlineWords = useMemo(() => [t('pages.login.hello'), t('pages.login.title')], [t]);
+  const headlineWords = useMemo(
+    () => [t('pages.login.hello'), t('pages.login.title')],
+    [t],
+  );
 
   useEffect(() => {
     const timer = window.setInterval(() => {
@@ -73,9 +83,7 @@ export default function LoginPage() {
       if (msg.success) setTwoFactorEnable(!!msg.obj);
       setFetched(true);
     })();
-    return () => {
-      cancelled = true;
-    };
+    return () => { cancelled = true; };
   }, []);
 
   const onSubmit = useCallback(async (values: LoginForm) => {
@@ -95,8 +103,16 @@ export default function LoginPage() {
 
   const cycleTheme = useCallback(() => {
     pauseAnimationsUntilLeave('login-theme-cycle');
-    advanceTheme();
-  }, [advanceTheme]);
+    if (!isDark) {
+      toggleTheme();
+      if (isUltra) toggleUltra();
+    } else if (!isUltra) {
+      toggleUltra();
+    } else {
+      toggleUltra();
+      toggleTheme();
+    }
+  }, [isDark, isUltra, toggleTheme, toggleUltra]);
 
   const pageClass = useMemo(() => {
     const classes = ['login-app'];
@@ -106,37 +122,25 @@ export default function LoginPage() {
   }, [isDark, isUltra]);
 
   const langMenuItems = useMemo(
-    () =>
-      (LanguageManager.supportedLanguages as { value: string; name: string; icon: string }[]).map(
-        (l) => ({
-          key: l.value,
-          label: (
-            <Space size={8}>
-              <span aria-hidden="true">{l.icon}</span>
-              <span>{l.name}</span>
-            </Space>
-          ),
-        }),
+    () => (LanguageManager.supportedLanguages as { value: string; name: string; icon: string }[]).map((l) => ({
+      key: l.value,
+      label: (
+        <Space size={8}>
+          <span aria-hidden="true">{l.icon}</span>
+          <span>{l.name}</span>
+        </Space>
       ),
+    })),
     [],
   );
 
-  const themeIcon =
-    mode === 'system' ? (
-      <DesktopOutlined aria-hidden />
-    ) : !isDark ? (
-      <SunOutlined aria-hidden />
-    ) : !isUltra ? (
-      <MoonOutlined aria-hidden />
-    ) : (
-      <MoonFilled aria-hidden />
-    );
-  const themeLabel = `${t('menu.theme')}: ${t(themeModeKey(mode, isUltra))}`;
+  const themeIcon = !isDark ? <SunOutlined /> : !isUltra ? <MoonOutlined /> : <MoonFilled />;
 
   return (
     <ConfigProvider theme={antdThemeConfig}>
       {messageContextHolder}
       <Layout className={pageClass}>
+        <CrimsonEyeBackground />
         <Layout.Content className="login-content">
           <div className="login-toolbar">
             <Button
@@ -144,8 +148,8 @@ export default function LoginPage() {
               shape="circle"
               size="large"
               className="toolbar-btn"
-              aria-label={themeLabel}
-              title={themeLabel}
+              aria-label={t('menu.theme')}
+              title={t('menu.theme')}
               icon={themeIcon}
               onClick={cycleTheme}
             />
@@ -170,7 +174,7 @@ export default function LoginPage() {
                 size="large"
                 className="toolbar-btn"
                 aria-label={t('pages.settings.language')}
-                icon={<TranslationOutlined aria-hidden />}
+                icon={<TranslationOutlined />}
               />
             </Popover>
           </div>
@@ -181,19 +185,39 @@ export default function LoginPage() {
                 <Spin size="large" />
               </div>
             ) : (
-              <div className="login-card">
-                <div className="brand">
-                  <span className="brand-name">3X-UI</span>
+              <div className="login-card minimal-card">
+                <div className="brand minimal-stagger-1">
+                  <div className="kashinet-snow-wrap">
+                    <div className="kashinet-local-snow" aria-hidden="true">
+                      {SNOW_FLAKES.map((f) => (
+                        <span
+                          key={f.id}
+                          className="login-snowflake"
+                          style={{
+                            left: `${f.left}%`,
+                            width: `${f.size}px`,
+                            height: `${f.size}px`,
+                            opacity: f.opacity,
+                            animationDuration: `${f.duration}s`,
+                            animationDelay: `${f.delay}s`,
+                            ['--snow-drift' as string]: `${f.drift}px`,
+                          }}
+                        />
+                      ))}
+                    </div>
+                    <span className="kashinet-snow-cap" aria-hidden="true" />
+                    <span className="brand-name kashinet-animated">KASHINET</span>
+                  </div>
                   <span className="brand-accent" aria-hidden="true" />
                 </div>
-                <h2 className="welcome">
+                <p className="welcome minimal-stagger-2">
                   <b key={headlineIndex}>{headlineWords[headlineIndex]}</b>
-                </h2>
+                </p>
 
                 <FormProvider {...methods}>
                   <Form
                     layout="vertical"
-                    className="login-form"
+                    className="login-form minimal-stagger-3"
                     onFinish={methods.handleSubmit(onSubmit)}
                   >
                     <FormField
@@ -202,7 +226,7 @@ export default function LoginPage() {
                       rules={{ validate: rhfZodValidate(LoginFormSchema.shape.username) }}
                     >
                       <Input
-                        prefix={<UserOutlined aria-hidden />}
+                        prefix={<UserOutlined />}
                         autoComplete="username"
                         size="large"
                         placeholder={t('username')}
@@ -216,7 +240,7 @@ export default function LoginPage() {
                       rules={{ validate: rhfZodValidate(LoginFormSchema.shape.password) }}
                     >
                       <Input.Password
-                        prefix={<LockOutlined aria-hidden />}
+                        prefix={<LockOutlined />}
                         autoComplete="current-password"
                         size="large"
                         placeholder={t('password')}
@@ -230,7 +254,7 @@ export default function LoginPage() {
                         rules={{ validate: rhfZodValidate(TwoFactorCodeSchema) }}
                       >
                         <Input
-                          prefix={<KeyOutlined aria-hidden />}
+                          prefix={<KeyOutlined />}
                           autoComplete="one-time-code"
                           size="large"
                           placeholder={t('twoFactorCode')}
@@ -251,7 +275,6 @@ export default function LoginPage() {
                     </Form.Item>
                   </Form>
                 </FormProvider>
-                <SponsorSlot slot="login" variant="compact" className="login-sponsor" />
               </div>
             )}
           </div>

@@ -1,6 +1,5 @@
-import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Button, Checkbox, Modal } from 'antd';
+import { Button, Modal } from 'antd';
 import { DownloadOutlined, UploadOutlined } from '@ant-design/icons';
 
 import { HttpUtil, PromiseUtil } from '@/utils';
@@ -18,18 +17,16 @@ interface BackupModalProps {
   onBusy: (e: BusyEvent) => void;
 }
 
-export default function BackupModal({
-  open,
-  basePath: _basePath,
-  onClose,
-  onBusy,
-}: BackupModalProps) {
+export default function BackupModal({ open, basePath: _basePath, onClose, onBusy }: BackupModalProps) {
   const { t } = useTranslation();
   const isPostgres = window.X_UI_DB_TYPE === 'postgres';
-  const [keepHostSettings, setKeepHostSettings] = useState(true);
 
   function exportDb() {
     window.location.href = (window.X_UI_BASE_PATH || '') + 'panel/api/server/getDb';
+  }
+
+  function exportSanaeiDb() {
+    window.location.href = (window.X_UI_BASE_PATH || '') + 'panel/api/server/getSanaeiDb';
   }
 
   function exportMigration() {
@@ -46,7 +43,6 @@ export default function BackupModal({
 
       const formData = new FormData();
       formData.append('db', dbFile);
-      formData.append('keepHostSettings', String(keepHostSettings));
 
       onClose();
       onBusy({ busy: true, tip: `${t('pages.index.importDatabase')}…` });
@@ -59,16 +55,25 @@ export default function BackupModal({
         return;
       }
 
-      // importDB schedules the panel restart server-side; wait it out, then reload.
       onBusy({ busy: true, tip: `${t('pages.settings.restartPanel')}…` });
-      await PromiseUtil.waitForPanel(window.location.href);
-      window.location.reload();
+      const restart = await HttpUtil.post('/panel/api/setting/restartPanel');
+      if (restart?.success) {
+        await PromiseUtil.sleep(5000);
+        window.location.reload();
+      } else {
+        onBusy({ busy: false });
+      }
     });
     fileInput.click();
   }
 
   return (
-    <Modal open={open} title={t('pages.index.backupTitle')} footer={null} onCancel={onClose}>
+    <Modal
+      open={open}
+      title={t('pages.index.backupTitle')}
+      footer={null}
+      onCancel={onClose}
+    >
       {isPostgres && (
         <div className="backup-description" style={{ marginBottom: 16 }}>
           {t('pages.index.backupPostgresNote')}
@@ -77,20 +82,37 @@ export default function BackupModal({
       <div className="backup-list">
         <div className="backup-item">
           <div className="backup-meta">
-            <div className="backup-title">{t('pages.index.exportDatabase')}</div>
+            <div className="backup-title">{t('pages.index.exportDatabase')} (Reseller Panel)</div>
             <div className="backup-description">
-              {isPostgres
-                ? t('pages.index.exportDatabasePgDesc')
-                : t('pages.index.exportDatabaseDesc')}
+              {isPostgres ? t('pages.index.exportDatabasePgDesc') : 'Full backup including all Admins, Roles, Nodes, Inbounds & Clients.'}
             </div>
           </div>
-          <Button
-            type="primary"
-            aria-label={t('pages.index.exportDatabase')}
-            onClick={exportDb}
-            icon={<DownloadOutlined aria-hidden />}
-          />
+          <Button type="primary" aria-label={t('pages.index.exportDatabase')} onClick={exportDb} icon={<DownloadOutlined />} />
         </div>
+
+        {!isPostgres && (
+          <div className="backup-item">
+            <div className="backup-meta">
+              <div className="backup-title">Export for Standard 3x-ui (Sanaei)</div>
+              <div className="backup-description">
+                Clean x-ui-sanaei.db backup (Owner + Inbounds + Clients + Traffic) ready to restore directly on standard 3x-ui.
+              </div>
+            </div>
+            <Button aria-label="Export for Standard 3x-ui" onClick={exportSanaeiDb} icon={<DownloadOutlined />} />
+          </div>
+        )}
+
+        {!isPostgres && (
+          <div className="backup-item">
+            <div className="backup-meta">
+              <div className="backup-title">Import 3x-ui (Sanaei) Backup (.db)</div>
+              <div className="backup-description">
+                Import a standard 3x-ui (MHSanaei) x-ui.db backup — auto-migrates inbounds &amp; clients cleanly on restart.
+              </div>
+            </div>
+            <Button aria-label="Import 3x-ui Backup" onClick={importDb} icon={<UploadOutlined />} />
+          </div>
+        )}
 
         {isPostgres && (
           <div className="backup-item">
@@ -98,12 +120,7 @@ export default function BackupModal({
               <div className="backup-title">{t('pages.index.migrationDownload')}</div>
               <div className="backup-description">{t('pages.index.migrationDownloadPgDesc')}</div>
             </div>
-            <Button
-              type="primary"
-              aria-label={t('pages.index.migrationDownload')}
-              onClick={exportMigration}
-              icon={<DownloadOutlined aria-hidden />}
-            />
+            <Button type="primary" aria-label={t('pages.index.migrationDownload')} onClick={exportMigration} icon={<DownloadOutlined />} />
           </div>
         )}
 
@@ -111,29 +128,10 @@ export default function BackupModal({
           <div className="backup-meta">
             <div className="backup-title">{t('pages.index.importDatabase')}</div>
             <div className="backup-description">
-              {isPostgres
-                ? t('pages.index.importDatabasePgDesc')
-                : t('pages.index.importDatabaseDesc')}
+              {isPostgres ? t('pages.index.importDatabasePgDesc') : t('pages.index.importDatabaseDesc')}
             </div>
           </div>
-          <Button
-            type="primary"
-            aria-label={t('pages.index.importDatabase')}
-            onClick={importDb}
-            icon={<UploadOutlined aria-hidden />}
-          />
-        </div>
-
-        <div className="backup-item">
-          <div className="backup-meta">
-            <Checkbox
-              checked={keepHostSettings}
-              onChange={(e) => setKeepHostSettings(e.target.checked)}
-            >
-              {t('pages.index.importKeepHostSettings')}
-            </Checkbox>
-            <div className="backup-description">{t('pages.index.importKeepHostSettingsDesc')}</div>
-          </div>
+          <Button type="primary" aria-label={t('pages.index.importDatabase')} onClick={importDb} icon={<UploadOutlined />} />
         </div>
       </div>
     </Modal>
