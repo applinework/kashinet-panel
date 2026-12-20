@@ -3,7 +3,6 @@ package session
 import (
 	"encoding/gob"
 	"net/http"
-	"strings"
 	"time"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
@@ -15,8 +14,8 @@ import (
 )
 
 const (
-	loginUserKey        = "LOGIN_USER"
-	loginEpochKey       = "LOGIN_EPOCH"
+	loginUserKey      = "LOGIN_USER"
+	loginEpochKey     = "LOGIN_EPOCH"
 	apiAuthUserKey      = "api_auth_user"
 	apiAuthPrincipalKey = "api_auth_principal"
 	sessionCookieName   = "3x-ui"
@@ -33,37 +32,17 @@ type APIAuthPrincipal struct {
 	Scopes    []string
 }
 
-func init() {
-	gob.Register(model.User{})
-}
-
-func SetLoginUser(c *gin.Context, user *model.User) error {
-	if user == nil {
-		return nil
-	}
-	s := sessions.Default(c)
-	s.Set(loginUserKey, user.Id)
-	s.Set(loginEpochKey, user.LoginEpoch)
-	return s.Save()
-}
-
 func SetAPIAuthPrincipal(c *gin.Context, user *model.User, principal *APIAuthPrincipal) {
 	if user == nil || principal == nil {
 		return
 	}
-	c.Set(apiAuthUserKey, user)
+	copyUser := *user
+	c.Set(apiAuthUserKey, &copyUser)
 	copyPrincipal := *principal
-	copyPrincipal.Scopes = append([]string(nil), principal.Scopes...)
+	if len(principal.Scopes) > 0 {
+		copyPrincipal.Scopes = append([]string(nil), principal.Scopes...)
+	}
 	c.Set(apiAuthPrincipalKey, &copyPrincipal)
-}
-
-// SetAPIAuthUser preserves the original helper for older tests and trusted
-// internal callers. Such callers retain the legacy service-token semantics.
-func SetAPIAuthUser(c *gin.Context, user *model.User) {
-	SetAPIAuthPrincipal(c, user, &APIAuthPrincipal{
-		Kind:   model.ApiTokenKindService,
-		Scopes: []string{"*"},
-	})
 }
 
 func GetAPIAuthPrincipal(c *gin.Context) *APIAuthPrincipal {
@@ -91,28 +70,44 @@ func IsServiceAPIAuth(c *gin.Context) bool {
 	return principal.Kind == model.ApiTokenKindService || principal.Kind == APIAuthPrincipalKindMTLS
 }
 
-// APIAuthScopeAllowed supports exact scopes plus resource wildcards for future
-// service integrations. Delegated-token creation currently accepts exact scopes
-// only; service and mTLS principals use the global wildcard.
 func APIAuthScopeAllowed(c *gin.Context, required string) bool {
 	principal := GetAPIAuthPrincipal(c)
 	if principal == nil {
 		return false
 	}
-	required = strings.ToLower(strings.TrimSpace(required))
-	if required == "" {
-		return false
+	if principal.Kind == model.ApiTokenKindService || principal.Kind == APIAuthPrincipalKindMTLS {
+		return true
 	}
-	for _, raw := range principal.Scopes {
-		scope := strings.ToLower(strings.TrimSpace(raw))
-		if scope == "*" || scope == required {
-			return true
-		}
-		if strings.HasSuffix(scope, ":*") && strings.HasPrefix(required, strings.TrimSuffix(scope, "*")) {
+	for _, s := range principal.Scopes {
+		if s == "*" || s == required {
 			return true
 		}
 	}
 	return false
+}
+
+func init() {
+	gob.Register(model.User{})
+}
+
+func SetLoginUser(c *gin.Context, user *model.User) error {
+	if user == nil {
+		return nil
+	}
+	s := sessions.Default(c)
+	// Anyone can mint the anonymous session this request carried and plant it in a browser,
+	// so nothing in it, the CSRF token above all, outlives the privilege change.
+	s.Clear()
+	s.Set(loginUserKey, user.Id)
+	s.Set(loginEpochKey, user.LoginEpoch)
+	return s.Save()
+}
+
+func SetAPIAuthUser(c *gin.Context, user *model.User) {
+	if user == nil {
+		return
+	}
+	c.Set(apiAuthUserKey, user)
 }
 
 func GetLoginUser(c *gin.Context) *model.User {

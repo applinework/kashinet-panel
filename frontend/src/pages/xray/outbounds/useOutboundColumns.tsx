@@ -18,8 +18,12 @@ import type { ColumnsType } from 'antd/es/table';
 
 import { SizeFormatter } from '@/utils';
 import { activateOnKey } from '@/utils/a11y';
-import { OutboundProtocols as Protocols } from '@/schemas/primitives';
-import type { OutboundTestMode, OutboundTestState, OutboundTrafficRow } from '@/hooks/useXraySetting';
+import { isOutboundProtocol, OutboundProtocols as Protocols } from '@/schemas/primitives';
+import type {
+  OutboundTestMode,
+  OutboundTestState,
+  OutboundTrafficRow,
+} from '@/hooks/useXraySetting';
 
 import type { OutboundRow } from './outbounds-tab-types';
 import CountryPill from './CountryPill';
@@ -77,24 +81,79 @@ export function useOutboundColumns({
           <div className="action-cell">
             <span className="row-index">{index + 1}</span>
             <div className="action-buttons">
-              <Button shape="circle" size="small" icon={<EditOutlined />} aria-label={t('edit')} onClick={() => openEdit(index)} />
+              <Button
+                shape="circle"
+                size="small"
+                icon={<EditOutlined aria-hidden />}
+                aria-label={t('edit')}
+                onClick={() => openEdit(index)}
+              />
               <Dropdown
                 trigger={['click']}
                 menu={{
                   items: [
                     ...(index > 0
                       ? [
-                          { key: 'top', label: <><VerticalAlignTopOutlined /> {t('pages.xray.outbound.moveToTop')}</>, onClick: () => setFirst(index) },
+                          {
+                            key: 'top',
+                            label: (
+                              <>
+                                <VerticalAlignTopOutlined aria-hidden />{' '}
+                                {t('pages.xray.outbound.moveToTop')}
+                              </>
+                            ),
+                            onClick: () => setFirst(index),
+                          },
                         ]
                       : []),
-                    { key: 'up', label: <><ArrowUpOutlined /> {t('pages.inbounds.form.moveUp')}</>, disabled: index === 0, onClick: () => moveUp(index) },
-                    { key: 'down', label: <><ArrowDownOutlined /> {t('pages.inbounds.form.moveDown')}</>, disabled: index === rows.length - 1, onClick: () => moveDown(index) },
-                    { key: 'reset', label: <><RetweetOutlined /> {t('pages.inbounds.resetTraffic')}</>, onClick: () => onResetTraffic(rows[index].tag || '') },
-                    { key: 'del', danger: true, label: <><DeleteOutlined /> {t('delete')}</>, onClick: () => confirmDelete(index) },
+                    {
+                      key: 'up',
+                      label: (
+                        <>
+                          <ArrowUpOutlined aria-hidden /> {t('pages.inbounds.form.moveUp')}
+                        </>
+                      ),
+                      disabled: index === 0,
+                      onClick: () => moveUp(index),
+                    },
+                    {
+                      key: 'down',
+                      label: (
+                        <>
+                          <ArrowDownOutlined aria-hidden /> {t('pages.inbounds.form.moveDown')}
+                        </>
+                      ),
+                      disabled: index === rows.length - 1,
+                      onClick: () => moveDown(index),
+                    },
+                    {
+                      key: 'reset',
+                      label: (
+                        <>
+                          <RetweetOutlined aria-hidden /> {t('pages.inbounds.resetTraffic')}
+                        </>
+                      ),
+                      onClick: () => onResetTraffic(rows[index].tag || ''),
+                    },
+                    {
+                      key: 'del',
+                      danger: true,
+                      label: (
+                        <>
+                          <DeleteOutlined aria-hidden /> {t('delete')}
+                        </>
+                      ),
+                      onClick: () => confirmDelete(index),
+                    },
                   ],
                 }}
               >
-                <Button shape="circle" size="small" icon={<MoreOutlined />} aria-label={t('more')} />
+                <Button
+                  shape="circle"
+                  size="small"
+                  icon={<MoreOutlined aria-hidden />}
+                  aria-label={t('more')}
+                />
               </Dropdown>
             </div>
           </div>
@@ -111,10 +170,14 @@ export function useOutboundColumns({
             </Tooltip>
             <div className="protocol-line">
               <Tag color="green">{record.protocol}</Tag>
-              {[Protocols.VMess, Protocols.VLESS, Protocols.Trojan, Protocols.Shadowsocks].includes(record.protocol as never) && (
+              {[Protocols.VMess, Protocols.VLESS, Protocols.Trojan, Protocols.Shadowsocks].some(
+                (id) => isOutboundProtocol(record, id),
+              ) && (
                 <>
                   <Tag>{record.streamSettings?.network}</Tag>
-                  {showSecurity(record.streamSettings?.security) && <Tag color="purple">{record.streamSettings?.security}</Tag>}
+                  {showSecurity(record.streamSettings?.security) && (
+                    <Tag color="purple">{record.streamSettings?.security}</Tag>
+                  )}
                 </>
               )}
             </div>
@@ -148,9 +211,23 @@ export function useOutboundColumns({
             {t('pages.xray.outbound.egress')}
             <Tooltip title={t('pages.index.toggleIpVisibility')}>
               {showEgressIp ? (
-                <EyeOutlined className="ip-toggle-icon" role="button" tabIndex={0} aria-label={t('pages.index.toggleIpVisibility')} onClick={() => setShowEgressIp(false)} onKeyDown={activateOnKey(() => setShowEgressIp(false))} />
+                <EyeOutlined
+                  className="ip-toggle-icon"
+                  role="button"
+                  tabIndex={0}
+                  aria-label={t('pages.index.toggleIpVisibility')}
+                  onClick={() => setShowEgressIp(false)}
+                  onKeyDown={activateOnKey(() => setShowEgressIp(false))}
+                />
               ) : (
-                <EyeInvisibleOutlined className="ip-toggle-icon" role="button" tabIndex={0} aria-label={t('pages.index.toggleIpVisibility')} onClick={() => setShowEgressIp(true)} onKeyDown={activateOnKey(() => setShowEgressIp(true))} />
+                <EyeInvisibleOutlined
+                  className="ip-toggle-icon"
+                  role="button"
+                  tabIndex={0}
+                  aria-label={t('pages.index.toggleIpVisibility')}
+                  onClick={() => setShowEgressIp(true)}
+                  onKeyDown={activateOnKey(() => setShowEgressIp(true))}
+                />
               )}
             </Tooltip>
           </span>
@@ -158,8 +235,8 @@ export function useOutboundColumns({
         key: 'egress',
         align: 'left',
         width: 210,
-        render: (_v, _record, index) => {
-          const egress = testResult(outboundTestStates, index)?.egress;
+        render: (_v, record) => {
+          const egress = testResult(outboundTestStates, record.key)?.egress;
           const addresses = [
             egress?.ipv4 ? { label: 'v4', value: egress.ipv4 } : null,
             egress?.ipv6 ? { label: 'v6', value: egress.ipv6 } : null,
@@ -177,7 +254,13 @@ export function useOutboundColumns({
                 <Tooltip key={addr.label} title={addr.value}>
                   <span className="egress-address">
                     <span className="egress-family">{addr.label}</span>
-                    <span className={showEgressIp ? 'address-visible egress-ip' : 'address-hidden egress-ip'}>{addr.value}</span>
+                    <span
+                      className={
+                        showEgressIp ? 'address-visible egress-ip' : 'address-hidden egress-ip'
+                      }
+                    >
+                      {addr.value}
+                    </span>
                   </span>
                 </Tooltip>
               ))}
@@ -190,8 +273,8 @@ export function useOutboundColumns({
         key: 'egressCountry',
         align: 'left',
         width: 160,
-        render: (_v, _record, index) => {
-          const egress = testResult(outboundTestStates, index)?.egress;
+        render: (_v, record) => {
+          const egress = testResult(outboundTestStates, record.key)?.egress;
           if (!egress?.country) {
             return (
               <Tooltip title={t('pages.xray.outbound.egressHint')}>
@@ -202,7 +285,9 @@ export function useOutboundColumns({
           const flag = countryFlag(egress.country);
           const name = countryName(egress.country, i18n.language);
           return (
-            <Tooltip title={egress.warp ? `Cloudflare trace · WARP ${egress.warp}` : 'Cloudflare trace'}>
+            <Tooltip
+              title={egress.warp ? `Cloudflare trace · WARP ${egress.warp}` : 'Cloudflare trace'}
+            >
               <CountryPill flag={flag} name={name || egress.country} warp={egress.warp} />
             </Tooltip>
           );
@@ -229,9 +314,14 @@ export function useOutboundColumns({
         key: 'testResult',
         align: 'left',
         width: 140,
-        render: (_v, _record, index) => {
-          const r = testResult(outboundTestStates, index);
-          if (!r) return isTesting(outboundTestStates, index) ? <LoadingOutlined /> : <span className="empty">—</span>;
+        render: (_v, record) => {
+          const r = testResult(outboundTestStates, record.key);
+          if (!r)
+            return isTesting(outboundTestStates, record.key) ? (
+              <LoadingOutlined aria-label={t('loading')} />
+            ) : (
+              <span className="empty">—</span>
+            );
           return <TestResultPopover result={r} />;
         },
       },
@@ -240,16 +330,18 @@ export function useOutboundColumns({
         key: 'test',
         align: 'center',
         width: 80,
-        render: (_v, record, index) => (
-          <Tooltip title={`${t('check')} (${testModeLabel(effectiveTestMode(record, testMode), t)})`}>
+        render: (_v, record) => (
+          <Tooltip
+            title={`${t('check')} (${testModeLabel(effectiveTestMode(record, testMode), t)})`}
+          >
             <Button
               type="primary"
               shape="circle"
-              loading={isTesting(outboundTestStates, index)}
-              disabled={isUntestable(record) || isTesting(outboundTestStates, index)}
-              icon={<ThunderboltOutlined />}
+              loading={isTesting(outboundTestStates, record.key)}
+              disabled={isUntestable(record) || isTesting(outboundTestStates, record.key)}
+              icon={<ThunderboltOutlined aria-hidden />}
               aria-label={t('check')}
-              onClick={() => onTest(index, testMode)}
+              onClick={() => onTest(record.key, testMode)}
             />
           </Tooltip>
         ),

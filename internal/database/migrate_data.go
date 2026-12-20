@@ -37,7 +37,6 @@ import (
 // so they do not need manual updates.
 func migrationModels() []any {
 	return []any{
-		&model.AdminRole{},
 		&model.User{},
 		&model.Setting{},
 		&model.HistoryOfSeeders{},
@@ -48,20 +47,24 @@ func migrationModels() []any {
 		&model.OutboundTraffics{},
 		&model.InboundClientIps{},
 		&model.ClientRecord{},
-		&model.ClientActivitySetting{},
-		&model.ClientActivityDestination{},
-		&model.ClientActivityRemoteDestination{},
 		&model.ClientInbound{},
-		&model.ClientInboundTraffic{},
+		&model.ClientHwid{},
 		&model.ClientExternalLink{},
 		&model.ClientGroup{},
+		&model.HostGroupClientGroup{},
 		&model.InboundFallback{},
 		&model.Host{},
+		&model.HostTombstone{},
 		&model.NodeClientTraffic{},
 		&model.NodeClientIp{},
-		&model.ClientIPLeaseHolder{},
 		&model.ClientGlobalTraffic{},
+		&model.NodePendingReset{},
 		&model.OutboundSubscription{},
+		&model.SubBalancer{},
+		&model.TuicTrafficReceipt{},
+		&model.XrayTrafficReceipt{},
+		&model.ClientTrafficWindow{},
+		&model.ClientChangeLog{},
 	}
 }
 
@@ -339,7 +342,7 @@ func PrepareSQLiteForMigration(dbPath string) error {
 
 	for _, table := range []string{"users", "settings", "inbounds"} {
 		if !sqliteTableExists(sqlDB, table) {
-			return fmt.Errorf("not a Heimdall panel database: required table %q is missing", table)
+			return fmt.Errorf("not a 3x-ui panel database: required table %q is missing", table)
 		}
 	}
 	for _, m := range migrationModels() {

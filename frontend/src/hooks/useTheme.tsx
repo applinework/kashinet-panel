@@ -113,9 +113,19 @@ export function pauseAnimationsUntilLeave(elementId: string): void {
   el.addEventListener('touchend', restore);
 }
 
+export type ThemeMode = 'light' | 'dark' | 'ultra-dark' | 'system';
+
+export function themeModeKey(mode: ThemeMode, isUltra?: boolean): string {
+  if (mode === 'ultra-dark' || (mode === 'dark' && isUltra)) return 'themeUltraDark';
+  if (mode === 'system') return 'themeSystem';
+  return mode === 'dark' ? 'themeDark' : 'themeLight';
+}
+
 interface ThemeContextValue {
+  mode: ThemeMode;
   isDark: boolean;
   isUltra: boolean;
+  cycleTheme: () => void;
   toggleTheme: () => void;
   toggleUltra: () => void;
   antdThemeConfig: ThemeConfig;
@@ -135,12 +145,24 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
 
   const toggleTheme = useCallback(() => setIsDark((v) => !v), []);
   const toggleUltra = useCallback(() => setIsUltra((v) => !v), []);
+  const cycleTheme = useCallback(() => {
+    if (!isDark) {
+      setIsDark(true);
+      setIsUltra(false);
+    } else if (!isUltra) {
+      setIsUltra(true);
+    } else {
+      setIsDark(false);
+      setIsUltra(false);
+    }
+  }, [isDark, isUltra]);
 
+  const mode: ThemeMode = isDark ? (isUltra ? 'ultra-dark' : 'dark') : 'light';
   const antdThemeConfig = useMemo(() => buildAntdThemeConfig(isDark, isUltra), [isDark, isUltra]);
 
   const value = useMemo<ThemeContextValue>(
-    () => ({ isDark, isUltra, toggleTheme, toggleUltra, antdThemeConfig }),
-    [isDark, isUltra, toggleTheme, toggleUltra, antdThemeConfig],
+    () => ({ mode, isDark, isUltra, cycleTheme, toggleTheme, toggleUltra, antdThemeConfig }),
+    [mode, isDark, isUltra, cycleTheme, toggleTheme, toggleUltra, antdThemeConfig],
   );
 
   return <ThemeContext.Provider value={value}>{children}</ThemeContext.Provider>;

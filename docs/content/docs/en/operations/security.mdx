@@ -1,6 +1,6 @@
 ---
 title: Security
-description: Harden Heimdall — panel auth and 2FA, custom-core IP limits, firewall rules, BBR, and staying current.
+description: Harden 3x-ui — panel auth and 2FA, Fail2ban IP limits, firewall rules, BBR, and staying current.
 icon: ShieldCheck
 ---
 
@@ -17,19 +17,35 @@ A proxy panel is a high-value target. A few layers of hardening go a long way.
 
 See [First login](/docs/guide/first-login) for the full checklist.
 
-## Custom-core IP limits
+## Fail2ban & IP limits
 
-Set a **Limit IP** value per client (see [Clients](/docs/config/clients)). A value
-of `0` is unlimited; a positive value accepts the first N distinct active source
-IPs. Heimdall's pinned custom Xray core rejects additional source IPs before
-outbound dispatch. No access-log parser, external banning service, or firewall
-jail is required. A slot is released after all dispatch contexts for the address
-close and the configured inactivity delay elapses.
+Set an **IP limit** per client (see [Clients](/docs/config/clients)) to cap the
+number of simultaneous source IPs. Enforcement is handled by **Fail2ban**, which
+3x-ui installs and configures when you opt in. On a fresh native install,
+answer **Yes** to enable enforcement, or set `XUI_ENABLE_FAIL2BAN=true` for
+unattended and Docker installs. The native installer remembers your choice across
+updates and reinstalls. Source IP tracking continues independently of enforcement.
+
+Manage it from the `x-ui` menu (**22 — IP Limit Management**): install/configure,
+change the ban duration (default **30 minutes**), ban/unban an IP, view ban logs,
+and check status. Under the hood:
+
+- The jail is named **`3x-ipl`**; ban logs live at `/var/log/x-ui/3xipl.log` and
+  `/var/log/x-ui/3xipl-banned.log` (also via `x-ui banlog`).
+- Bans cover all TCP/UDP **except** your SSH and panel ports, so a ban can't lock
+  you out of the server or panel.
+
+<Callout type="warn">
+  On Docker, Fail2ban bans with `iptables`, which needs the `NET_ADMIN` (and
+  `NET_RAW`) capability — `docker-compose.yml` grants them. With a bare
+  `docker run`, add `--cap-add=NET_ADMIN --cap-add=NET_RAW` or bans are logged
+  but never applied.
+</Callout>
 
 ## Firewall
 
 Open only the ports you actually use: SSH, the panel port, the subscription
-port, and your inbound ports. The `x-ui` menu (**22 — Firewall Management**) wraps
+port, and your inbound ports. The `x-ui` menu (**23 — Firewall Management**) wraps
 `ufw`, or generate rules here:
 
 <FirewallRulesGenerator />
@@ -41,12 +57,12 @@ port, and your inbound ports. The `x-ui` menu (**22 — Firewall Management**) w
 
 ## Network tuning (BBR)
 
-The `x-ui` menu (**25 — Enable BBR**) toggles Google's BBR congestion control
+The `x-ui` menu (**26 — Enable BBR**) toggles Google's BBR congestion control
 (`net.ipv4.tcp_congestion_control = bbr`, `net.core.default_qdisc = fq`), which
 often improves throughput on congested links.
 
 ## Keep current
 
-Update Heimdall and Xray-core regularly — security fixes land in new releases. Watch
-the [releases page](https://github.com/HeimdallStudio/Heimdall-Panel/releases) and see
+Update 3x-ui and Xray-core regularly — security fixes land in new releases. Watch
+the [releases page](https://github.com/MHSanaei/3x-ui/releases) and see
 [Update & uninstall](/docs/guide/update-uninstall).

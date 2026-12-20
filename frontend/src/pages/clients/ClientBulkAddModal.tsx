@@ -1,6 +1,18 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useId, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { AutoComplete, Button, Form, Input, InputNumber, Modal, Select, Space, Switch, message } from 'antd';
+import {
+  AutoComplete,
+  Button,
+  Form,
+  Input,
+  InputNumber,
+  Modal,
+  Select,
+  Space,
+  Switch,
+  Tooltip,
+  message,
+} from 'antd';
 import { ReloadOutlined } from '@ant-design/icons';
 import dayjs from 'dayjs';
 import type { Dayjs } from 'dayjs';
@@ -8,63 +20,27 @@ import { FormProvider, useForm, useWatch } from 'react-hook-form';
 
 import { RandomUtil, SizeFormatter } from '@/utils';
 import { formatInboundLabel } from '@/lib/inbounds/label';
-import { TLS_FLOW_CONTROL } from '@/schemas/primitives';
-import { DateTimePicker, SelectAllClearButtons } from '@/components/form';
+import { TLS_FLOW_CONTROL, TRAFFIC_RESETS } from '@/schemas/primitives';
+import { DateTimePicker, SelectAllClearButtons, selectTagRender } from '@/components/form';
 import { FormField } from '@/components/form/rhf';
 import { useClients, type InboundOption } from '@/hooks/useClients';
+import { useFail2banStatusQuery, getLimitIpNotice } from '@/api/queries/useFail2banStatusQuery';
+import ClientRenewalFields from './ClientRenewalFields';
 import { ClientBulkAddFormSchema, type ClientBulkAddFormValues } from '@/schemas/client';
 
 const FLOW_OPTIONS = Object.values(TLS_FLOW_CONTROL);
 
 const MULTI_CLIENT_PROTOCOLS = new Set([
-  'shadowsocks', 'vless', 'vmess', 'trojan', 'hysteria', 'wireguard',
+  'shadowsocks',
+  'vless',
+  'vmess',
+  'trojan',
+  'hysteria',
+  'wireguard',
+  'amneziawg',
+  'tuic',
+  'masque',
 ]);
-
-function normalizeLimitDigits(value: string): string {
-  return value
-    .replace(/[۰-۹]/g, (char) => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(char)))
-    .replace(/[٠-٩]/g, (char) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(char)));
-}
-
-function firstLimitNumber(value: string): string | undefined {
-  return Array.from(value.matchAll(/[0-9۰-۹٠-٩]+(?:[.,][0-9۰-۹٠-٩]+)?/g))
-    .map((match) => normalizeLimitDigits(match[0]))
-    .find(Boolean);
-}
-
-function isClientCountLimitReason(reason: string): boolean {
-  const lower = reason.toLowerCase();
-
-  return (
-    lower.includes('سقف ساخت کلاینت') ||
-    lower.includes('سقف کلاینت') ||
-    lower.includes('امکان ساخت کلاینت') ||
-    lower.includes('max users') ||
-    lower.includes('maximum clients') ||
-    lower.includes('client limit reached') ||
-    lower.includes('client limit has been reached') ||
-    lower.includes('can create up to')
-  );
-}
-
-function formatBulkCreateLimitWarning(reason: string, ok: number, language: string): string | null {
-  if (!reason || !isClientCountLimitReason(reason)) return null;
-
-  const isFa = language.toLowerCase().startsWith('fa');
-  const maxClients = firstLimitNumber(reason);
-
-  if (isFa) {
-    const base = maxClients
-      ? `سقف ساخت کلاینت پر شده است. حداکثر ${maxClients} کلاینت مجاز است`
-      : 'سقف ساخت کلاینت پر شده است';
-    return ok > 0 ? `${ok} کلاینت ساخته شد. ${base}` : base;
-  }
-
-  const base = maxClients
-    ? `Client limit reached. You can create up to ${maxClients} clients`
-    : 'Client limit reached';
-  return ok > 0 ? `Created ${ok} clients. ${base}` : base;
-}
 
 const EMPTY: ClientBulkAddFormValues = {
   emailMethod: 0,
@@ -78,11 +54,15 @@ const EMPTY: ClientBulkAddFormValues = {
   comment: '',
   flow: '',
   limitIp: 0,
-  uploadMbps: 0,
-  downloadMbps: 0,
+  limitHwid: 0,
   totalGB: 0,
   expiryTime: 0,
   reset: 0,
+  resetDay: 0,
+  resetWeekday: 0,
+  resetMax: 0,
+  trafficReset: 'never' as const,
+  trafficResetDay: 1,
   inboundIds: [],
 };
 
@@ -101,9 +81,10 @@ export default function ClientBulkAddModal({
   onOpenChange,
   onSaved,
 }: ClientBulkAddModalProps) {
-  const { t, i18n } = useTranslation();
+  const { t } = useTranslation();
+  const uid = useId();
   const [messageApi, messageContextHolder] = message.useMessage();
-  const { bulkCreate } = useClients();
+  const { bulkCreate } = useClients({ list: false });
 
   const methods = useForm<ClientBulkAddFormValues>({ defaultValues: EMPTY });
   const inboundIds = useWatch({ control: methods.control, name: 'inboundIds' });
@@ -112,16 +93,22 @@ export default function ClientBulkAddModal({
   const flow = useWatch({ control: methods.control, name: 'flow' });
   const expiryTime = useWatch({ control: methods.control, name: 'expiryTime' });
   const subId = useWatch({ control: methods.control, name: 'subId' });
+  const limitIp = useWatch({ control: methods.control, name: 'limitIp' });
+  const trafficReset = useWatch({ control: methods.control, name: 'trafficReset' });
   const [delayedStart, setDelayedStart] = useState(false);
   const [saving, setSaving] = useState(false);
+  const fail2ban = useFail2banStatusQuery();
+  const limitIpDisabled = !fail2ban.usable;
+  const limitIpNotice = getLimitIpNotice(fail2ban, t);
 
-  useEffect(() => {
-    if (!open) return;
-
-    methods.reset(EMPTY);
-    setDelayedStart(false);
-
-  }, [open, methods]);
+  const [wasOpen, setWasOpen] = useState(false);
+  if (open !== wasOpen) {
+    setWasOpen(open);
+    if (open) {
+      methods.reset(EMPTY);
+      setDelayedStart(false);
+    }
+  }
 
   const flowCapableIds = useMemo(() => {
     const ids = new Set<number>();
@@ -147,18 +134,18 @@ export default function ClientBulkAddModal({
 
   useEffect(() => {
     if (!showFlow && flow) {
-
       methods.setValue('flow', '');
     }
   }, [showFlow, flow, methods]);
 
   const inboundOptions = useMemo(
-    () => (inbounds || [])
-      .filter((ib) => MULTI_CLIENT_PROTOCOLS.has(ib.protocol || ''))
-      .map((ib) => ({
-        label: formatInboundLabel(ib.tag, ib.remark),
-        value: ib.id,
-      })),
+    () =>
+      (inbounds || [])
+        .filter((ib) => MULTI_CLIENT_PROTOCOLS.has(ib.protocol || ''))
+        .map((ib) => ({
+          label: formatInboundLabel(ib.tag, ib.remark),
+          value: ib.id,
+        })),
     [inbounds],
   );
 
@@ -214,13 +201,17 @@ export default function ClientBulkAddModal({
             ? RandomUtil.randomShadowsocksPassword(ss2022Method)
             : RandomUtil.randomLowerAndNum(16),
           auth: RandomUtil.randomLowerAndNum(16),
-          flow: showFlow ? (current.flow || '') : '',
+          flow: showFlow ? current.flow || '' : '',
           totalGB: Math.round((current.totalGB || 0) * SizeFormatter.ONE_GB),
           expiryTime: current.expiryTime,
           reset: Number(current.reset) || 0,
+          resetDay: Number(current.resetDay) || 0,
+          resetWeekday: Number(current.resetWeekday) || 0,
+          resetMax: Number(current.resetMax) || 0,
+          trafficReset: current.trafficReset || 'never',
+          trafficResetDay: Number(current.trafficResetDay) || 1,
           limitIp: Number(current.limitIp) || 0,
-          uploadMbps: Number(current.uploadMbps) || 0,
-          downloadMbps: Number(current.downloadMbps) || 0,
+          limitHwid: Number(current.limitHwid) || 0,
           group: current.group,
           comment: current.comment,
           enable: true,
@@ -235,12 +226,10 @@ export default function ClientBulkAddModal({
       if (failed === 0 && msg?.success) {
         messageApi.success(t('pages.clients.toasts.bulkCreated', { count: ok }));
       } else {
-        const limitWarning = formatBulkCreateLimitWarning(firstError, ok, i18n.language);
         messageApi.warning(
-          limitWarning ??
-            (firstError
-              ? `${t('pages.clients.toasts.bulkCreatedMixed', { ok, failed })} — ${firstError}`
-              : t('pages.clients.toasts.bulkCreatedMixed', { ok, failed })),
+          firstError
+            ? `${t('pages.clients.toasts.bulkCreatedMixed', { ok, failed })} — ${firstError}`
+            : t('pages.clients.toasts.bulkCreatedMixed', { ok, failed }),
         );
       }
       onSaved?.();
@@ -266,20 +255,27 @@ export default function ClientBulkAddModal({
       >
         <FormProvider {...methods}>
           <Form colon={false} labelCol={{ sm: { span: 8 } }} wrapperCol={{ sm: { span: 14 } }}>
-            <Form.Item label={t('pages.clients.attachedInbounds')} required>
+            <Form.Item
+              label={t('pages.clients.attachedInbounds')}
+              required
+              htmlFor={`${uid}-inbounds`}
+            >
               <SelectAllClearButtons
                 options={inboundOptions}
                 value={inboundIds}
                 onChange={(v) => methods.setValue('inboundIds', v)}
               />
               <Select
+                id={`${uid}-inbounds`}
                 mode="multiple"
+                tagRender={selectTagRender}
                 value={inboundIds}
                 onChange={(v) => methods.setValue('inboundIds', v)}
                 options={inboundOptions}
                 placeholder={t('pages.clients.selectInbound')}
                 showSearch={{
-                  filterOption: (input, option) => ((option?.label as string) || '').toLowerCase().includes(input.toLowerCase()),
+                  filterOption: (input, option) =>
+                    ((option?.label as string) || '').toLowerCase().includes(input.toLowerCase()),
                 }}
               />
             </Form.Item>
@@ -298,10 +294,18 @@ export default function ClientBulkAddModal({
 
             {emailMethod > 1 && (
               <>
-                <FormField name="firstNum" label={t('pages.clients.first')} transform={{ output: (v) => Number(v) || 1 }}>
+                <FormField
+                  name="firstNum"
+                  label={t('pages.clients.first')}
+                  transform={{ output: (v) => Number(v) || 1 }}
+                >
                   <InputNumber min={1} />
                 </FormField>
-                <FormField name="lastNum" label={t('pages.clients.last')} transform={{ output: (v) => Number(v) || 1 }}>
+                <FormField
+                  name="lastNum"
+                  label={t('pages.clients.last')}
+                  transform={{ output: (v) => Number(v) || 1 }}
+                >
                   <InputNumber min={firstNum} />
                 </FormField>
               </>
@@ -317,21 +321,26 @@ export default function ClientBulkAddModal({
               </FormField>
             )}
             {emailMethod < 2 && (
-              <FormField name="quantity" label={t('pages.clients.clientCount')} transform={{ output: (v) => Number(v) || 1 }}>
+              <FormField
+                name="quantity"
+                label={t('pages.clients.clientCount')}
+                transform={{ output: (v) => Number(v) || 1 }}
+              >
                 <InputNumber min={1} max={1000} />
               </FormField>
             )}
 
-            <Form.Item label={t('pages.clients.subId')}>
+            <Form.Item label={t('pages.clients.subId')} htmlFor={`${uid}-sub-id`}>
               <Space.Compact style={{ display: 'flex' }}>
                 <Input
+                  id={`${uid}-sub-id`}
                   value={subId}
                   onChange={(e) => methods.setValue('subId', e.target.value)}
                   style={{ flex: 1 }}
                 />
                 <Button
                   aria-label={t('regenerate')}
-                  icon={<ReloadOutlined />}
+                  icon={<ReloadOutlined aria-hidden />}
                   onClick={() => methods.setValue('subId', RandomUtil.randomLowerAndNum(16))}
                 />
               </Space.Compact>
@@ -350,6 +359,15 @@ export default function ClientBulkAddModal({
               />
             </FormField>
 
+            <FormField
+              name="limitHwid"
+              label={t('pages.clients.limitHwid')}
+              tooltip={t('pages.clients.limitHwidDesc')}
+              transform={{ output: (v) => Number(v) || 0 }}
+            >
+              <InputNumber min={0} />
+            </FormField>
+
             <FormField name="comment" label={t('comment')}>
               <Input />
             </FormField>
@@ -366,69 +384,86 @@ export default function ClientBulkAddModal({
               </FormField>
             )}
 
-            <FormField
-              name="limitIp"
-              label={t('pages.clients.limitIp')}
-              tooltip={t('pages.clients.limitIpDesc')}
-              transform={{ output: (v) => Number(v) || 0 }}
-            >
-              <InputNumber min={0} />
-            </FormField>
+            <Form.Item label={t('pages.clients.limitIp')} htmlFor={`${uid}-limit-ip`}>
+              <Tooltip title={limitIpNotice || undefined}>
+                <span style={{ display: 'inline-flex' }}>
+                  <InputNumber
+                    id={`${uid}-limit-ip`}
+                    value={limitIp}
+                    min={0}
+                    disabled={limitIpDisabled}
+                    style={limitIpDisabled ? { pointerEvents: 'none' } : undefined}
+                    onChange={(v) => methods.setValue('limitIp', Number(v) || 0)}
+                  />
+                </span>
+              </Tooltip>
+            </Form.Item>
 
             <FormField
-              name="uploadMbps"
-              label={t('pages.clients.uploadMbps')}
-              tooltip={t('pages.clients.uploadMbpsDesc')}
+              name="totalGB"
+              label={t('pages.clients.totalGB')}
+              tooltip={t('pages.clients.totalGBDesc')}
               transform={{ output: (v) => Number(v) || 0 }}
             >
-              <InputNumber min={0} precision={0} />
-            </FormField>
-
-            <FormField
-              name="downloadMbps"
-              label={t('pages.clients.downloadMbps')}
-              tooltip={t('pages.clients.downloadMbpsDesc')}
-              transform={{ output: (v) => Number(v) || 0 }}
-            >
-              <InputNumber min={0} precision={0} />
-            </FormField>
-
-            <FormField name="totalGB" label={t('pages.clients.totalGB')} transform={{ output: (v) => Number(v) || 0 }}>
               <InputNumber min={0} step={1} />
             </FormField>
 
-            <Form.Item label={t('pages.clients.delayedStart')}>
+            <Form.Item label={t('pages.clients.delayedStart')} htmlFor={`${uid}-delayed-start`}>
               <Switch
+                id={`${uid}-delayed-start`}
                 checked={delayedStart}
-                onClick={() => { setDelayedStart(!delayedStart); methods.setValue('expiryTime', 0); }}
+                onClick={() => {
+                  setDelayedStart(!delayedStart);
+                  methods.setValue('expiryTime', 0);
+                }}
               />
             </Form.Item>
 
             {delayedStart ? (
-              <Form.Item label={t('pages.clients.expireDays')}>
+              <Form.Item label={t('pages.clients.expireDays')} htmlFor={`${uid}-expire-days`}>
                 <InputNumber
+                  id={`${uid}-expire-days`}
                   value={delayedExpireDays}
                   min={0}
                   onChange={(v) => methods.setValue('expiryTime', -86400000 * (Number(v) || 0))}
                 />
               </Form.Item>
             ) : (
-              <Form.Item label={t('pages.inbounds.expireDate')}>
+              <Form.Item label={t('pages.inbounds.expireDate')} htmlFor={`${uid}-expiry`}>
                 <DateTimePicker
+                  id={`${uid}-expiry`}
                   value={expiryDate}
                   onChange={(next) => methods.setValue('expiryTime', next ? next.valueOf() : 0)}
                 />
               </Form.Item>
             )}
 
-            <FormField
-              name="reset"
-              label={t('pages.clients.renew')}
-              tooltip={t('pages.clients.renewDesc')}
-              transform={{ output: (v) => Number(v) || 0 }}
-            >
-              <InputNumber min={0} />
+            <ClientRenewalFields
+              active={open}
+              delayedStart={delayedStart}
+              expiryTime={expiryTime}
+              bulk
+              setExpiry={(expiry) => methods.setValue('expiryTime', expiry)}
+            />
+
+            <FormField name="trafficReset" label={t('pages.inbounds.periodicTrafficResetTitle')}>
+              <Select
+                options={TRAFFIC_RESETS.map((r) => ({
+                  value: r,
+                  label: t(`pages.inbounds.periodicTrafficReset.${r}`),
+                }))}
+              />
             </FormField>
+
+            {trafficReset === 'monthly' && (
+              <FormField
+                name="trafficResetDay"
+                label={t('pages.inbounds.periodicTrafficResetDay')}
+                transform={{ output: (v) => Number(v) || 1 }}
+              >
+                <InputNumber min={1} max={31} />
+              </FormField>
+            )}
           </Form>
         </FormProvider>
       </Modal>

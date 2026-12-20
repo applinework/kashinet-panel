@@ -31,12 +31,14 @@ The `@` import alias maps to `src/`.
   Form *state* runs on React Hook Form (`src/components/form/rhf/`), not Ant
   Design's `Form` store.
 - Function components + hooks only; no class components.
-- No `//` line comments in committed TS/TSX. HTML comments are fine.
-- TS strict; `no-explicit-any` is an error. Build forms with `useZodForm` +
-  `FormField` from `@/components/form/rhf` (wrap the tree in `FormProvider`);
-  validate through the `zodResolver` or per-field
+- Comments in committed TS/TSX: 2 lines MAX per comment block, spent on the
+  *why* a name cannot hold (same rule as root CLAUDE.md). HTML comments are fine.
+- TS strict; oxlint's `typescript/no-explicit-any` is an error. Build forms with React Hook
+  Form's `useForm` + `FormField` from `@/components/form/rhf` (wrap the tree in
+  `FormProvider`) and validate each field with
   `rules={{ validate: rhfZodValidate(Schema.shape.field) }}` — messages are Zod
-  issue keys resolved via `t()`, never inline `z.string()`. AntD `<Form>` stays
+  issue keys resolved via `t()`, never inline `z.string()`. A whole-form
+  `zodResolver` is only for a form that submits one schema. AntD `<Form>` stays
   only as a layout wrapper. Complex shared config editors (FinalMask / Sniffing /
   Sockopt) remain AntD-`Form` islands wrapped as value/onChange adapters in
   `src/lib/xray/forms/fields/`, bound via a `Controller`.
@@ -53,8 +55,10 @@ The `@` import alias maps to `src/`.
 
 ## Adding a panel route
 1. `src/pages/<page>/<Page>.tsx` (kebab folder, PascalCase component).
-2. Register in `src/routes.tsx` under `/panel` (lazy import).
-3. Add a sidebar link in `src/layouts/AppSidebar.tsx` if it needs nav.
+2. Add it to `src/routes/panelRoutes.tsx`. The router, the sidebar, the page
+   title and the command palette all read that one list;
+   `src/test/navigation-contract.test.tsx` holds it to the router and to the
+   translation bundle.
 Only standalone bundles (login/subpage) need a new `.html` + `src/entries/*` +
 `rollupOptions.input` (in `vite.config.js`) + a Go controller route.
 
@@ -63,5 +67,9 @@ Only standalone bundles (login/subpage) need a new `.html` + `src/entries/*` +
 - `npm run typecheck` / `npm run lint` / `npm run test` / `npm run build`.
 - `npm run gen` = `gen:zod` (Go → `src/generated/`) + `gen:api`
   (`build-openapi.mjs` → `public/openapi.json`).
+- `npm run storybook` (workbench on :6006) / `npm run build-storybook` (CI
+  compile-checks every story). Reusable `src/components/` get a co-located
+  `<Component>.stories.tsx` with `tags: ['autodocs']`; document props via
+  `argTypes` / `parameters.docs` string metadata, never JSDoc.
 - After `npm run build`, RESTART `go run .` (see the XUI_DEBUG gotcha in root
   CLAUDE.md) before checking the panel.

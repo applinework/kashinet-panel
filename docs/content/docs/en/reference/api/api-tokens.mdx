@@ -1,95 +1,56 @@
 ---
 title: API Tokens
-description: >-
-  Owner-only browser interface for API credentials. For delegated tokens, the
-  owner selects an active non-owner administrator, explicit scopes, and an
-  optional expiry. Every request is evaluated as that administrator using their
-  current role, ownership, groups, limits, and feature flags, then intersected
-  with the token scopes. Disabling the administrator, changing their role,
-  expiring/disabling the token, or deleting it takes effect on the next request.
-  Token values are stored only as SHA-256 hashes and plaintext is returned once
-  at creation. Service tokens used by trusted remote panels retain their full
-  integration contract and should be created only for machine-to-machine panel
-  infrastructure.
+description: Manage scoped Bearer tokens for programmatic auth. admin grants the
+  full panel API; monitor is read-only for status and metrics; node-sync manages
+  node configuration without panel updates; node-admin adds panel self-update to
+  node-sync. Tokens may expire and are stored as SHA-256 hashes. The plaintext
+  is returned only once at creation.
 full: true
 _openapi:
   preload:
     - ./public/openapi.json
   toc:
     - depth: 2
-      title: >-
-        Owner-only list of all delegated and legacy service tokens. Plaintext
-        values and stored hashes are never returned.
-      url: >-
-        #owner-only-list-of-all-delegated-and-legacy-service-tokens-plaintext-values-and-stored-hashes-are-never-returned
+      title: List every API token, enabled or not. The token value is never returned —
+        only metadata.
+      url: '#list-every-api-token-enabled-or-not-the-token-value-is-never-returned--only-metadata'
     - depth: 2
-      title: >-
-        List active non-owner administrators eligible to receive a delegated
-        token. Returns only ID, username, and role metadata.
-      url: >-
-        #list-active-non-owner-administrators-eligible-to-receive-a-delegated-token-returns-only-id-username-and-role-metadata
+      title: Mint a scoped API token. The server-generated plaintext is returned only
+        once and stored as a hash.
+      url: '#mint-a-scoped-api-token-the-server-generated-plaintext-is-returned-only-once-and-stored-as-a-hash'
     - depth: 2
-      title: >-
-        Mint an owner-created delegated or service token and return plaintext
-        exactly once. The backend always records the logged-in owner as creator.
-        For backward compatibility, omitting kind creates a service token; new
-        user automation should explicitly send kind=delegated.
-      url: >-
-        #mint-an-owner-created-delegated-or-service-token-and-return-plaintext-exactly-once-the-backend-always-records-the-logged-in-owner-as-creator-for-backward-compatibility-omitting-kind-creates-a-service-token-new-user-automation-should-explicitly-send-kinddelegated
+      title: Permanently delete a token. Any caller using it stops authenticating
+        immediately.
+      url: '#permanently-delete-a-token-any-caller-using-it-stops-authenticating-immediately'
     - depth: 2
-      title: >-
-        Owner-only permanent token revocation. Any caller using it stops
-        authenticating immediately.
-      url: >-
-        #owner-only-permanent-token-revocation-any-caller-using-it-stops-authenticating-immediately
-    - depth: 2
-      title: >-
-        Owner-only enable/disable toggle. Disabled tokens are rejected by
-        checkAPIAuth on the next request.
-      url: >-
-        #owner-only-enabledisable-toggle-disabled-tokens-are-rejected-by-checkapiauth-on-the-next-request
+      title: Toggle a token enabled/disabled without deleting it. Disabled tokens are
+        rejected by checkAPIAuth on the next request.
+      url: '#toggle-a-token-enableddisabled-without-deleting-it-disabled-tokens-are-rejected-by-checkapiauth-on-the-next-request'
   structuredData:
     headings:
-      - content: >-
-          Owner-only list of all delegated and legacy service tokens. Plaintext
-          values and stored hashes are never returned.
-        id: >-
-          owner-only-list-of-all-delegated-and-legacy-service-tokens-plaintext-values-and-stored-hashes-are-never-returned
-      - content: >-
-          List active non-owner administrators eligible to receive a delegated
-          token. Returns only ID, username, and role metadata.
-        id: >-
-          list-active-non-owner-administrators-eligible-to-receive-a-delegated-token-returns-only-id-username-and-role-metadata
-      - content: >-
-          Mint an owner-created delegated or service token and return plaintext
-          exactly once. The backend always records the logged-in owner as
-          creator. For backward compatibility, omitting kind creates a service
-          token; new user automation should explicitly send kind=delegated.
-        id: >-
-          mint-an-owner-created-delegated-or-service-token-and-return-plaintext-exactly-once-the-backend-always-records-the-logged-in-owner-as-creator-for-backward-compatibility-omitting-kind-creates-a-service-token-new-user-automation-should-explicitly-send-kinddelegated
-      - content: >-
-          Owner-only permanent token revocation. Any caller using it stops
-          authenticating immediately.
-        id: >-
-          owner-only-permanent-token-revocation-any-caller-using-it-stops-authenticating-immediately
-      - content: >-
-          Owner-only enable/disable toggle. Disabled tokens are rejected by
-          checkAPIAuth on the next request.
-        id: >-
-          owner-only-enabledisable-toggle-disabled-tokens-are-rejected-by-checkapiauth-on-the-next-request
+      - content: List every API token, enabled or not. The token value is never returned
+          — only metadata.
+        id: list-every-api-token-enabled-or-not-the-token-value-is-never-returned--only-metadata
+      - content: Mint a scoped API token. The server-generated plaintext is returned
+          only once and stored as a hash.
+        id: mint-a-scoped-api-token-the-server-generated-plaintext-is-returned-only-once-and-stored-as-a-hash
+      - content: Permanently delete a token. Any caller using it stops authenticating
+          immediately.
+        id: permanently-delete-a-token-any-caller-using-it-stops-authenticating-immediately
+      - content: Toggle a token enabled/disabled without deleting it. Disabled tokens
+          are rejected by checkAPIAuth on the next request.
+        id: toggle-a-token-enableddisabled-without-deleting-it-disabled-tokens-are-rejected-by-checkapiauth-on-the-next-request
     contents: []
 ---
 
 {/* This file was generated by Fumadocs. Do not edit this file directly. Any changes should be made by running the generation command again. */}
 
 export default function Layout(props) {
-  const { APIPage, OpenAPIPage } = props.components ?? {};
-  // "APIPage" is the old name from v10, this allows both for backward compatibility
-  const Comp = OpenAPIPage ?? APIPage;
+  const { OpenAPIPage } = props.components ?? {};
   return (
     <>
       {props.children}
-      <Comp document="./public/openapi.json" webhooks={[]} operations={[{"path":"/panel/api/setting/apiTokens","method":"get"},{"path":"/panel/api/setting/apiTokens/subjects","method":"get"},{"path":"/panel/api/setting/apiTokens/create","method":"post"},{"path":"/panel/api/setting/apiTokens/delete/{id}","method":"post"},{"path":"/panel/api/setting/apiTokens/setEnabled/{id}","method":"post"}]} showTitle />
+      <OpenAPIPage document="./public/openapi.json" webhooks={[]} operations={[{"path":"/panel/api/setting/apiTokens","method":"get"},{"path":"/panel/api/setting/apiTokens/create","method":"post"},{"path":"/panel/api/setting/apiTokens/delete/{id}","method":"post"},{"path":"/panel/api/setting/apiTokens/setEnabled/{id}","method":"post"}]} showTitle />
     </>
   );
 }

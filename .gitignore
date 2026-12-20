@@ -2,48 +2,45 @@
 .idea/
 .vscode/
 .cursor/
-.claude/*
+.specify/
+.claude/
 .cache/
 .sync*
 
-# Logs and temporary files
+# Ignore log files
 *.log
-*.tmp
+
+# Ignore temporary files
 tmp/
 *.tar.gz
-__pycache__/
 
-# Build and distribution directories
+# Ignore build and distribution directories
 backup/
 bin/
 x-ui/
 dist/
-build/
-!internal/web/dist/
-internal/web/dist/*
-!internal/web/dist/.gitkeep
 release/
-node_modules/
-frontend/node_modules/
+node_modules
 
-# Compiled binaries and runtime data
+# Ignore compiled binaries
 main
+3x-ui
+
+# Ignore OS specific files
+.DS_Store
+Thumbs.db
+
+# Ignore Go build files
 *.exe
+*.syso
 x-ui.db
 x-ui.db-shm
 x-ui.db-wal
 system_metrics.gob
 *.dump
 
-# OS-specific files
-.DS_Store
-Thumbs.db
-
-# Docker and environment overrides
+# Ignore Docker specific files
 docker-compose.override.yml
-.env
 
-# Local third-party Windows installers must never be committed.
-/packaging/windows/vendor/
-!packaging/release/
-!packaging/release/build-linux-amd64.sh
+# Ignore .env (Environment Variables) file
+.env

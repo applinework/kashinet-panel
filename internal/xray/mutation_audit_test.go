@@ -5,6 +5,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -201,16 +202,16 @@ type errProcessTest string
 
 func (e errProcessTest) Error() string { return string(e) }
 
-// TestRefreshLegacyXrayOnline_GraceBoundaryEmails pins the exact `<` boundary at
+// TestRefreshLocalOnline_GraceBoundaryEmails pins the exact `<` boundary at
 // process.go:407: an email idle for EXACTLY graceMs must be aged out (the
 // window is half-open, age < grace). A mutated comparison (`<=`) would keep it.
-func TestRefreshLegacyXrayOnline_GraceBoundaryEmails(t *testing.T) {
+func TestRefreshLocalOnline_GraceBoundaryEmails(t *testing.T) {
 	p := newOnlineTestProcess()
 	const grace = int64(20000)
 
-	p.RefreshLegacyXrayOnline([]string{"edge"}, nil, 0, grace)
+	p.RefreshLocalOnline([]string{"edge"}, nil, 0, grace)
 	// now-ts == grace exactly: age is not strictly < grace, so it must drop.
-	p.RefreshLegacyXrayOnline(nil, nil, grace, grace)
+	p.RefreshLocalOnline(nil, nil, grace, grace)
 	for _, e := range p.GetLocalOnlineClients() {
 		if e == "edge" {
 			t.Fatalf("email idle exactly graceMs must age out (half-open window), got online %v", p.GetLocalOnlineClients())
@@ -219,21 +220,21 @@ func TestRefreshLegacyXrayOnline_GraceBoundaryEmails(t *testing.T) {
 
 	// One millisecond inside the window must still be online.
 	p2 := newOnlineTestProcess()
-	p2.RefreshLegacyXrayOnline([]string{"edge"}, nil, 0, grace)
-	p2.RefreshLegacyXrayOnline(nil, nil, grace-1, grace)
+	p2.RefreshLocalOnline([]string{"edge"}, nil, 0, grace)
+	p2.RefreshLocalOnline(nil, nil, grace-1, grace)
 	if !containsString(p2.GetLocalOnlineClients(), "edge") {
 		t.Fatalf("email idle graceMs-1 must still be online, got %v", p2.GetLocalOnlineClients())
 	}
 }
 
-// TestRefreshLegacyXrayOnline_GraceBoundaryInbounds pins the same `<` boundary at
+// TestRefreshLocalOnline_GraceBoundaryInbounds pins the same `<` boundary at
 // process.go:423 for inbound tags.
-func TestRefreshLegacyXrayOnline_GraceBoundaryInbounds(t *testing.T) {
+func TestRefreshLocalOnline_GraceBoundaryInbounds(t *testing.T) {
 	p := newOnlineTestProcess()
 	const grace = int64(20000)
 
-	p.RefreshLegacyXrayOnline(nil, []string{"in-edge"}, 0, grace)
-	p.RefreshLegacyXrayOnline(nil, nil, grace, grace)
+	p.RefreshLocalOnline(nil, []string{"in-edge"}, 0, grace)
+	p.RefreshLocalOnline(nil, nil, grace, grace)
 	for _, tag := range p.GetLocalActiveInbounds() {
 		if tag == "in-edge" {
 			t.Fatalf("inbound idle exactly graceMs must age out, got active %v", p.GetLocalActiveInbounds())
@@ -241,8 +242,8 @@ func TestRefreshLegacyXrayOnline_GraceBoundaryInbounds(t *testing.T) {
 	}
 
 	p2 := newOnlineTestProcess()
-	p2.RefreshLegacyXrayOnline(nil, []string{"in-edge"}, 0, grace)
-	p2.RefreshLegacyXrayOnline(nil, nil, grace-1, grace)
+	p2.RefreshLocalOnline(nil, []string{"in-edge"}, 0, grace)
+	p2.RefreshLocalOnline(nil, nil, grace-1, grace)
 	if !containsString(p2.GetLocalActiveInbounds(), "in-edge") {
 		t.Fatalf("inbound idle graceMs-1 must still be active, got %v", p2.GetLocalActiveInbounds())
 	}
@@ -277,6 +278,33 @@ func TestWaitForCommand_CrashExitRecordsError(t *testing.T) {
 	}
 	if p.GetErr() == nil {
 		t.Fatal("a non-intentional non-zero exit must record an error")
+	}
+}
+
+// A real child panic reaches the LogWriter in several pipe chunks; the crash
+// report is only whole if waitForCommand flushes the writer after cmd.Wait.
+func TestWaitForCommand_PanicWritesWholeCrashReport(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("XUI_LOG_FOLDER", dir)
+	cmd := exec.Command(os.Args[0], "-test.run=TestMutationAuditHelper", "--", "panic")
+	cmd.Env = append(os.Environ(), "XRAY_MUT_HELPER=1")
+
+	p := newProcess(nil)
+	cmd.Stdout = p.logWriter
+	cmd.Stderr = p.logWriter
+	if err := p.startCommand(cmd); err != nil {
+		t.Fatalf("startCommand: %v", err)
+	}
+	if err := p.waitForExit(5 * time.Second); err != nil {
+		t.Fatalf("child did not exit: %v", err)
+	}
+
+	reports := crashReportsIn(t, dir)
+	if len(reports) != 1 || !strings.HasPrefix(reports[0], "panic: xray helper panic\n\ngoroutine ") {
+		t.Fatalf("crash reports = %q, want one holding the whole panic traceback", reports)
+	}
+	if got := p.GetResult(); got != "panic: xray helper panic" {
+		t.Fatalf("GetResult = %q, want the panic header", got)
 	}
 }
 
@@ -336,6 +364,9 @@ func TestMutationAuditHelper(t *testing.T) {
 	case "crash-exit":
 		os.Exit(2)
 	case "block":
+		select {}
+	case "panic":
+		go func() { panic("xray helper panic") }()
 		select {}
 	}
 }

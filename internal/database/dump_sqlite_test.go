@@ -1,8 +1,10 @@
 package database
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
@@ -43,14 +45,6 @@ func TestCopyAllModelsIntoSQLite(t *testing.T) {
 	if err := src.Create(&xray.ClientTraffic{InboundId: 1, Email: "a@b.c", Enable: true, Up: 10, Down: 20}).Error; err != nil {
 		t.Fatalf("seed traffic: %v", err)
 	}
-	if err := src.Create(&model.ClientIPLeaseHolder{
-		ClientGuid: "11111111-1111-4111-8111-111111111111",
-		IP:         "203.0.113.10",
-		HolderKey:  "node-a",
-		ExpiresAt:  1234567890,
-	}).Error; err != nil {
-		t.Fatalf("seed client IP lease holder: %v", err)
-	}
 
 	dst, err := gorm.Open(sqlite.Open(dstPath), &gorm.Config{Logger: logger.Discard})
 	if err != nil {
@@ -68,7 +62,6 @@ func TestCopyAllModelsIntoSQLite(t *testing.T) {
 		{&model.User{}, 1},
 		{&model.Inbound{}, 1},
 		{&xray.ClientTraffic{}, 1},
-		{&model.ClientIPLeaseHolder{}, 1},
 	} {
 		var got int64
 		if err := dst.Model(tc.model).Count(&got).Error; err != nil {
@@ -86,14 +79,6 @@ func TestCopyAllModelsIntoSQLite(t *testing.T) {
 	}
 	if ct.Up != 10 || ct.Down != 20 || !ct.Enable {
 		t.Errorf("traffic mismatch: %+v", ct)
-	}
-
-	var holder model.ClientIPLeaseHolder
-	if err := dst.Where("client_guid = ?", "11111111-1111-4111-8111-111111111111").First(&holder).Error; err != nil {
-		t.Fatalf("read back client IP lease holder: %v", err)
-	}
-	if holder.IP != "203.0.113.10" || holder.HolderKey != "node-a" || holder.ExpiresAt != 1234567890 {
-		t.Errorf("client IP lease holder mismatch: %+v", holder)
 	}
 }
 
@@ -150,5 +135,37 @@ func closeGorm(db *gorm.DB) {
 	}
 	if s, err := db.DB(); err == nil {
 		s.Close()
+	}
+}
+
+func TestRestoreSQLiteWritesNoFileOutsideDestination(t *testing.T) {
+	cases := []struct {
+		name      string
+		statement string
+	}{
+		{"attach", "ATTACH DATABASE '%s' AS x; CREATE TABLE x.t (a); INSERT INTO x.t VALUES (1);"},
+		{"vacuum into", "CREATE TABLE t (a); VACUUM INTO '%s';"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			outside := filepath.Join(t.TempDir(), "outside.db")
+			dumpPath := filepath.Join(dir, "in.dump")
+			script := "PRAGMA foreign_keys=OFF;\n" + fmt.Sprintf(tc.statement, outside) + "\n"
+			if err := os.WriteFile(dumpPath, []byte(script), 0o600); err != nil {
+				t.Fatalf("write dump: %v", err)
+			}
+
+			err := RestoreSQLite(dumpPath, filepath.Join(dir, "rebuilt.db"))
+			if err == nil {
+				t.Fatal("RestoreSQLite accepted a dump that writes another database file")
+			}
+			if !strings.Contains(err.Error(), "too many attached databases") {
+				t.Fatalf("restore failed for another reason: %v", err)
+			}
+			if _, statErr := os.Stat(outside); !os.IsNotExist(statErr) {
+				t.Fatalf("restore created %s (stat err %v)", outside, statErr)
+			}
+		})
 	}
 }
