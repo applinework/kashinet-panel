@@ -15,13 +15,13 @@ import {
   Row,
   Space,
   Spin,
+  Tabs,
 } from 'antd';
 
 import { useTheme } from '@/hooks/useTheme';
 import { useMediaQuery } from '@/hooks/useMediaQuery';
 import { useXraySetting } from '@/hooks/useXraySetting';
 import type { XraySettingsValue } from '@/hooks/useXraySetting';
-import AppSidebar from '@/layouts/AppSidebar';
 import { JsonEditor } from '@/components/form';
 import { setMessageInstance } from '@/utils/messageBus';
 
@@ -314,7 +314,6 @@ export default function XrayPage() {
     <ConfigProvider theme={antdThemeConfig}>
       {messageContextHolder}
       <Layout className={pageClass}>
-        <AppSidebar />
 
         <Layout className="content-shell">
           <Layout.Content id="content-layout" className="content-area">
@@ -359,7 +358,21 @@ export default function XrayPage() {
                   </Col>
 
                   <Col span={24}>
-                    <Card hoverable>{sectionBody}</Card>
+                    <Card hoverable>
+                      <Tabs
+                        activeKey={activeSection}
+                        onChange={(key) => navigate(`/xray#${key}`, { replace: true })}
+                        items={[
+                          { key: 'basic', label: t('pages.xray.basicConfig', 'Basic') },
+                          { key: 'routing', label: t('pages.xray.routingRules', 'Routing') },
+                          { key: 'outbound', label: t('pages.xray.Outbounds', 'Outbounds') },
+                          { key: 'balancer', label: t('pages.xray.balancers', 'Balancers') },
+                          { key: 'dns', label: t('pages.xray.dns', 'DNS') },
+                          { key: 'advanced', label: t('pages.xray.advancedTemplate', 'Advanced') },
+                        ]}
+                      />
+                      {sectionBody}
+                    </Card>
                   </Col>
                 </Row>
               )}

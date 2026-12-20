@@ -1,10 +1,9 @@
-import { useMemo } from 'react';
+﻿import { useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Button, Col, ConfigProvider, Layout, Row, Spin, Typography } from 'antd';
 import { CrownOutlined, PlusOutlined } from '@ant-design/icons';
 
 import { useTheme } from '@/hooks/useTheme';
-import AppSidebar from '@/layouts/AppSidebar';
 import { useSponsorsQuery } from '@/api/queries/useSponsorsQuery';
 import SponsorCard from '@/components/sponsor/SponsorCard';
 import { sponsorsForSlot } from '@/lib/sponsors';
@@ -57,7 +56,6 @@ export default function SponsorsPage() {
   return (
     <ConfigProvider theme={antdThemeConfig}>
       <Layout className={pageClass}>
-        <AppSidebar />
         <Layout className="content-shell">
           <Layout.Content className="content-area">
             <div className="sponsors-inner">
