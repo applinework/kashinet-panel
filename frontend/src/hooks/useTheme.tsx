@@ -113,10 +113,11 @@ export function pauseAnimationsUntilLeave(elementId: string): void {
   el.addEventListener('touchend', restore);
 }
 
-export type ThemeMode = 'light' | 'dark' | 'ultra-dark';
+export type ThemeMode = 'light' | 'dark' | 'ultra-dark' | 'system';
 
-export function themeModeKey(mode: ThemeMode): string {
-  if (mode === 'ultra-dark') return 'themeUltraDark';
+export function themeModeKey(mode: ThemeMode, isUltra?: boolean): string {
+  if (mode === 'ultra-dark' || (mode === 'dark' && isUltra)) return 'themeUltraDark';
+  if (mode === 'system') return 'themeSystem';
   return mode === 'dark' ? 'themeDark' : 'themeLight';
 }
 
