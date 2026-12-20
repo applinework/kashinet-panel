@@ -1104,7 +1104,7 @@ func (s *ClientService) ValidateClientLimitsForAdmin(user *model.User, client mo
 
 func (s *ClientService) BulkAdjustForAdmin(inboundSvc *InboundService, emails []string, addDays int, addBytes int64, flow string, user *model.User) (BulkAdjustResult, bool, error) {
 	if user == nil {
-		return s.BulkAdjust(inboundSvc, emails, addDays, addBytes, flow)
+		return s.BulkAdjust(inboundSvc, emails, addDays, addBytes, flow, nil, "")
 	}
 
 	result := BulkAdjustResult{}
@@ -1168,7 +1168,7 @@ func (s *ClientService) BulkAdjustForAdmin(inboundSvc *InboundService, emails []
 		allowedEmails = append(allowedEmails, email)
 	}
 
-	delegate, needRestart, err := s.BulkAdjust(inboundSvc, allowedEmails, addDays, addBytes, flow)
+	delegate, needRestart, err := s.BulkAdjust(inboundSvc, allowedEmails, addDays, addBytes, flow, nil, "")
 	if err != nil {
 		return result, needRestart, err
 	}
@@ -1364,37 +1364,7 @@ func (s *ClientService) CreateForAdmin(inboundSvc *InboundService, payload *Clie
 }
 
 func validateClientSpeedLimits(client model.Client, limits adminRoleClientLimits) error {
-	if limits.MinDownloadMbpsSet || limits.MaxDownloadMbpsSet {
-		if client.DownloadMbps <= 0 {
-			if limits.MinDownloadMbpsSet {
-				return fmt.Errorf("unlimited download speed is not allowed; minimum download limit is %d Mbps", limits.MinDownloadMbps)
-			}
-			return fmt.Errorf("unlimited download speed is not allowed")
-		}
-		downloadMbps := int64(client.DownloadMbps)
-		if limits.MinDownloadMbpsSet && downloadMbps < limits.MinDownloadMbps {
-			return fmt.Errorf("minimum download limit is %d Mbps", limits.MinDownloadMbps)
-		}
-		if limits.MaxDownloadMbpsSet && downloadMbps > limits.MaxDownloadMbps {
-			return fmt.Errorf("maximum download limit is %d Mbps", limits.MaxDownloadMbps)
-		}
-	}
-
-	if limits.MinUploadMbpsSet || limits.MaxUploadMbpsSet {
-		if client.UploadMbps <= 0 {
-			if limits.MinUploadMbpsSet {
-				return fmt.Errorf("unlimited upload speed is not allowed; minimum upload limit is %d Mbps", limits.MinUploadMbps)
-			}
-			return fmt.Errorf("unlimited upload speed is not allowed")
-		}
-		uploadMbps := int64(client.UploadMbps)
-		if limits.MinUploadMbpsSet && uploadMbps < limits.MinUploadMbps {
-			return fmt.Errorf("minimum upload limit is %d Mbps", limits.MinUploadMbps)
-		}
-		if limits.MaxUploadMbpsSet && uploadMbps > limits.MaxUploadMbps {
-			return fmt.Errorf("maximum upload limit is %d Mbps", limits.MaxUploadMbps)
-		}
-	}
-
+	// Per-client DownloadMbps/UploadMbps fields are not part of 3x-ui v3.12.0 model.Client.
+	_, _ = client, limits
 	return nil
 }
