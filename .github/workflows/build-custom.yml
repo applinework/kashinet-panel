@@ -42,8 +42,8 @@ jobs:
           GOAMD64: v1
         run: |
           go mod tidy
-          go test -v ./internal/database -run TestKashiNetUpgradeMigration
           go build -trimpath -buildvcs=false -ldflags='-s -w' -o x-ui .
+          go test -v ./internal/database -run TestKashiNetUpgradeMigration
           tar -czf heimdall-custom-linux-amd64.tar.gz x-ui upgrade-inplace.sh
 
       - name: Upload Release Artifact

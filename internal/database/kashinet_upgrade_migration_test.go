@@ -172,6 +172,9 @@ func TestKashiNetUpgradeMigration(t *testing.T) {
 	// 3. Verify inbound usage_multiplier preserved
 	var ib model.Inbound
 	if err := db.Where("tag = ?", "in-443").First(&ib).Error; err != nil {
+		var rows []map[string]any
+		_ = db.Raw("SELECT id, tag, remark, usage_multiplier FROM inbounds").Scan(&rows).Error
+		t.Logf("inbounds rows after InitDB: %+v", rows)
 		t.Fatalf("inbound missing: %v", err)
 	}
 	if ib.UsageMultiplier != 1.5 {
