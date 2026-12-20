@@ -1,0 +1,69 @@
+package panel
+
+import (
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"strings"
+
+	"github.com/mhsanaei/3x-ui/v3/internal/database"
+	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
+)
+
+const (
+	ApiTokenScopeClientsRead       = "clients:read"
+	ApiTokenScopeClientsCreate     = "clients:create"
+	ApiTokenScopeCustomPanelManage = "custom_panel:manage"
+)
+
+type ApiTokenCreateOptions struct {
+	Name             string
+	Kind             string
+	SubjectAdminId   *int
+	CreatedByAdminId *int
+	Scopes           []string
+	ExpiresAt        int64
+}
+
+func (s *ApiTokenService) CreateWithOptions(opts ApiTokenCreateOptions) (*model.ApiToken, string, error) {
+	name := strings.TrimSpace(opts.Name)
+	if name == "" {
+		return nil, "", errors.New("api token name is required")
+	}
+	kind := strings.TrimSpace(opts.Kind)
+	if kind == "" {
+		kind = model.ApiTokenKindService
+	}
+	raw := make([]byte, 32)
+	if _, err := rand.Read(raw); err != nil {
+		return nil, "", err
+	}
+	plaintext := hex.EncodeToString(raw)
+	sum := sha256.Sum256([]byte(plaintext))
+	hash := hex.EncodeToString(sum[:])
+
+	scopesJSON := "[]"
+	if len(opts.Scopes) > 0 {
+		if b, err := json.Marshal(opts.Scopes); err == nil {
+			scopesJSON = string(b)
+		}
+	}
+
+	row := &model.ApiToken{
+		Name:             name,
+		Token:            hash,
+		Kind:             kind,
+		SubjectAdminId:   opts.SubjectAdminId,
+		CreatedByAdminId: opts.CreatedByAdminId,
+		ScopesJSON:       scopesJSON,
+		Scope:            model.ApiScopeAdmin,
+		ExpiresAt:        opts.ExpiresAt,
+		Enabled:          true,
+	}
+	if err := database.GetDB().Create(row).Error; err != nil {
+		return nil, "", err
+	}
+	return row, plaintext, nil
+}
