@@ -176,6 +176,28 @@ func migrateAdminRolesSchemaAdditive() error {
 	return nil
 }
 
+func migrateClientsSchemaAdditive() error {
+	if !db.Migrator().HasTable(&model.ClientRecord{}) {
+		return db.AutoMigrate(&model.ClientRecord{})
+	}
+	stmt := &gorm.Statement{DB: db}
+	if err := stmt.Parse(&model.ClientRecord{}); err != nil || stmt.Schema == nil {
+		return fmt.Errorf("parse ClientRecord schema: %w", err)
+	}
+	for _, field := range stmt.Schema.Fields {
+		if field.DBName == "" || field.IgnoreMigration || field.PrimaryKey {
+			continue
+		}
+		if db.Migrator().HasColumn(&model.ClientRecord{}, field.DBName) {
+			continue
+		}
+		if err := db.Migrator().AddColumn(&model.ClientRecord{}, field.Name); err != nil {
+			return fmt.Errorf("add clients.%s: %w", field.DBName, err)
+		}
+	}
+	return nil
+}
+
 func migrateResellerExtensionColumns() error {
 	if db.Migrator().HasTable(&model.Inbound{}) && !db.Migrator().HasColumn(&model.Inbound{}, "UsageMultiplier") {
 		if err := db.Migrator().AddColumn(&model.Inbound{}, "UsageMultiplier"); err != nil {
@@ -390,6 +412,13 @@ func initModels() error {
 		if _, isAdminRole := mdl.(*model.AdminRole); isAdminRole {
 			if err := migrateAdminRolesSchemaAdditive(); err != nil {
 				log.Printf("Error migrating admin_roles schema: %v", err)
+				return err
+			}
+			continue
+		}
+		if _, isClient := mdl.(*model.ClientRecord); isClient {
+			if err := migrateClientsSchemaAdditive(); err != nil {
+				log.Printf("Error migrating clients schema: %v", err)
 				return err
 			}
 			continue
