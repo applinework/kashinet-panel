@@ -237,6 +237,12 @@ func (a *APIController) initRouter(g *gin.RouterGroup, router http.Handler) {
 	nodes := api.Group("/nodes")
 	a.nodeController = NewNodeController(nodes)
 
+	// Admins & Admin Roles API (Reseller / Multi-Admin RBAC)
+	admins := api.Group("/admins")
+	NewAdminController(admins)
+	adminRoles := api.Group("/admin-roles")
+	NewAdminRoleController(adminRoles)
+
 	// Hosts API — per-inbound override endpoints for subscription links
 	hosts := api.Group("/hosts")
 	a.hostController = NewHostController(hosts)

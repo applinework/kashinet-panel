@@ -16,9 +16,59 @@ import (
 const (
 	loginUserKey      = "LOGIN_USER"
 	loginEpochKey     = "LOGIN_EPOCH"
-	apiAuthUserKey    = "api_auth_user"
-	sessionCookieName = "3x-ui"
+	apiAuthUserKey      = "api_auth_user"
+	apiAuthPrincipalKey = "api_auth_principal"
+	sessionCookieName   = "3x-ui"
 )
+
+const APIAuthPrincipalKindMTLS = "mtls"
+
+// APIAuthPrincipal describes how an API request was authenticated. It is held
+// only in the Gin request context and never written to a browser session.
+type APIAuthPrincipal struct {
+	TokenId   int
+	TokenName string
+	Kind      string
+	Scopes    []string
+}
+
+func SetAPIAuthPrincipal(c *gin.Context, user *model.User, principal *APIAuthPrincipal) {
+	if user == nil || principal == nil {
+		return
+	}
+	copyUser := *user
+	c.Set(apiAuthUserKey, &copyUser)
+	copyPrincipal := *principal
+	if len(principal.Scopes) > 0 {
+		copyPrincipal.Scopes = append([]string(nil), principal.Scopes...)
+	}
+	c.Set(apiAuthPrincipalKey, &copyPrincipal)
+}
+
+func GetAPIAuthPrincipal(c *gin.Context) *APIAuthPrincipal {
+	if c == nil {
+		return nil
+	}
+	value, ok := c.Get(apiAuthPrincipalKey)
+	if !ok {
+		return nil
+	}
+	principal, _ := value.(*APIAuthPrincipal)
+	return principal
+}
+
+func IsDelegatedAPIAuth(c *gin.Context) bool {
+	principal := GetAPIAuthPrincipal(c)
+	return principal != nil && principal.Kind == model.ApiTokenKindDelegated
+}
+
+func IsServiceAPIAuth(c *gin.Context) bool {
+	principal := GetAPIAuthPrincipal(c)
+	if principal == nil {
+		return false
+	}
+	return principal.Kind == model.ApiTokenKindService || principal.Kind == APIAuthPrincipalKindMTLS
+}
 
 func init() {
 	gob.Register(model.User{})

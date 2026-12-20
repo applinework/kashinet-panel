@@ -41,12 +41,31 @@ const (
 	MASQUE      Protocol = "masque"
 )
 
-// User represents a user account in the 3x-ui panel.
+// User represents a user/administrator account in the 3x-ui reseller panel.
 type User struct {
 	Id         int    `json:"id" gorm:"primaryKey;autoIncrement"`
-	Username   string `json:"username"`
+	Username   string `json:"username" gorm:"uniqueIndex;not null"`
 	Password   string `json:"password"`
 	LoginEpoch int64  `json:"-" gorm:"default:0"`
+
+	RoleId    int    `json:"roleId" gorm:"column:role_id;index;default:0"`
+	Status    string `json:"status" gorm:"default:active;index"`
+	DataLimit int64  `json:"dataLimit" gorm:"column:data_limit;default:0"`
+	UsedBytes int64  `json:"usedBytes" gorm:"column:used_bytes;default:0"`
+
+	TelegramID               string `json:"telegramId" gorm:"column:telegram_id"`
+	DiscordWebhook           string `json:"discordWebhook" gorm:"column:discord_webhook"`
+	SupportURL               string `json:"supportUrl" gorm:"column:support_url"`
+	ProfileTitle             string `json:"profileTitle" gorm:"column:profile_title"`
+	SubscriptionDomain       string `json:"subscriptionDomain" gorm:"column:subscription_domain"`
+	SubscriptionTemplatePath string `json:"subscriptionTemplatePath" gorm:"column:subscription_template_path"`
+	Note                     string `json:"note"`
+
+	NotificationFiltersJSON string `json:"notificationFilters" gorm:"column:notification_filters;type:text"`
+	PermissionOverridesJSON string `json:"permissionOverrides" gorm:"column:permission_overrides;type:text"`
+
+	CreatedAt int64 `json:"createdAt" gorm:"autoCreateTime:milli"`
+	UpdatedAt int64 `json:"updatedAt" gorm:"autoUpdateTime:milli"`
 }
 
 // Inbound represents an Xray inbound configuration with traffic statistics and settings.
@@ -57,6 +76,7 @@ type Inbound struct {
 	Up                   int64                `json:"up" form:"up"`                                                                                                                                                 // Upload traffic in bytes
 	Down                 int64                `json:"down" form:"down"`                                                                                                                                             // Download traffic in bytes
 	Total                int64                `json:"total" form:"total"`                                                                                                                                           // Total traffic limit in bytes
+	UsageMultiplier      float64              `json:"usageMultiplier" form:"usageMultiplier" gorm:"column:usage_multiplier;default:1.00" example:"1"`                                                               // Billable usage multiplier; 1.00 means real usage
 	Remark               string               `json:"remark" form:"remark" example:"VLESS-443"`                                                                                                                     // Human-readable remark
 	SubSortIndex         int                  `json:"subSortIndex" form:"subSortIndex" gorm:"default:1" validate:"omitempty" example:"1"`                                                                           // Sort order of this inbound's links in subscription output only (lower first; negatives allowed; 0/omitted → 1; ties by id)
 	ExcludeFromSub       bool                 `json:"excludeFromSub" form:"excludeFromSub" gorm:"column:exclude_from_sub;default:false" example:"false"`                                                            // Whether to omit this inbound from subscription output while keeping it operational
@@ -183,14 +203,23 @@ func IsNodeSyncApiScope(s string) bool {
 	return s == ApiScopeNodeSync || s == ApiScopeNodeAdmin
 }
 
+const (
+	ApiTokenKindService   = "service"
+	ApiTokenKindDelegated = "delegated"
+)
+
 type ApiToken struct {
-	Id        int    `json:"id" gorm:"primaryKey;autoIncrement"`
-	Name      string `json:"name" gorm:"uniqueIndex;not null"`
-	Token     string `json:"token" gorm:"not null;index:idx_api_tokens_token"` // SHA-256 hash; the plaintext is shown only once at creation
-	Enabled   bool   `json:"enabled" gorm:"default:true"`
-	CreatedAt int64  `json:"createdAt" gorm:"autoCreateTime"`
-	Scope     string `json:"scope" gorm:"not null;default:admin"`
-	ExpiresAt int64  `json:"expiresAt" gorm:"not null;default:0"`
+	Id               int    `json:"id" gorm:"primaryKey;autoIncrement"`
+	Name             string `json:"name" gorm:"uniqueIndex;not null"`
+	Token            string `json:"token" gorm:"not null;index:idx_api_tokens_token"` // SHA-256 hash; the plaintext is shown only once at creation
+	Kind             string `json:"kind" gorm:"not null;default:service;index"`
+	SubjectAdminId   *int   `json:"subjectAdminId,omitempty" gorm:"column:subject_admin_id;index"`
+	CreatedByAdminId *int   `json:"createdByAdminId,omitempty" gorm:"column:created_by_admin_id;index"`
+	ScopesJSON       string `json:"-" gorm:"column:scopes;type:text"`
+	Enabled          bool   `json:"enabled" gorm:"default:true"`
+	CreatedAt        int64  `json:"createdAt" gorm:"autoCreateTime"`
+	Scope            string `json:"scope" gorm:"not null;default:admin"`
+	ExpiresAt        int64  `json:"expiresAt" gorm:"not null;default:0"`
 }
 
 // PreservesClientTraffic reports whether a scheduled inbound reset keeps client usage.
@@ -1075,6 +1104,9 @@ type ClientRecord struct {
 	ResetMax          int               `json:"resetMax" gorm:"column:reset_max;default:0"`
 	TrafficReset      string            `json:"trafficReset" gorm:"column:traffic_reset;default:never;index:idx_clients_traffic_reset"`
 	TrafficResetDay   int               `json:"trafficResetDay" gorm:"column:traffic_reset_day;default:1"`
+	OwnerAdminId           int               `json:"ownerAdminId" gorm:"column:owner_admin_id;index;default:0"`
+	DisabledByOwnerAdminId int               `json:"disabledByOwnerAdminId" gorm:"column:disabled_by_owner_admin_id;index;default:0"`
+	CreatedByAdminId       int               `json:"createdByAdminId" gorm:"column:created_by_admin_id;index;default:0"`
 	CreatedAt         int64             `json:"createdAt" gorm:"autoCreateTime:milli"`
 	UpdatedAt         int64             `json:"updatedAt" gorm:"autoUpdateTime:milli"`
 	// Owned solely by the node-snapshot sweep, which soft-orphans instead of

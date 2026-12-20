@@ -70,6 +70,7 @@ const sqliteBackupDirPrefix = ".x-ui-backup-"
 func allModels() []any {
 	return []any{
 		&model.User{},
+		&model.AdminRole{},
 		&model.Inbound{},
 		&model.OutboundTraffics{},
 		&model.Setting{},
@@ -148,8 +149,130 @@ func migrateClientKeepAliveRangeColumn() error {
 	return migrator.AddColumn(&model.ClientRecord{}, "KeepAliveRange")
 }
 
+func migrateApiTokenDelegationSchema() error {
+	if !db.Migrator().HasTable(&model.ApiToken{}) {
+		return db.AutoMigrate(&model.ApiToken{})
+	}
+	columns := []string{
+		"Kind",
+		"SubjectAdminId",
+		"CreatedByAdminId",
+		"ScopesJSON",
+		"Scope",
+		"ExpiresAt",
+	}
+	for _, field := range columns {
+		if db.Migrator().HasColumn(&model.ApiToken{}, field) {
+			continue
+		}
+		if err := db.Migrator().AddColumn(&model.ApiToken{}, field); err != nil {
+			return fmt.Errorf("add api_tokens.%s: %w", field, err)
+		}
+	}
+	if err := db.Model(&model.ApiToken{}).
+		Where("kind IS NULL OR TRIM(kind) = ''").
+		UpdateColumn("kind", model.ApiTokenKindService).Error; err != nil {
+		return fmt.Errorf("normalize legacy API token kinds: %w", err)
+	}
+	if err := db.Model(&model.ApiToken{}).
+		Where("scope IS NULL OR TRIM(scope) = ''").
+		UpdateColumn("scope", model.ApiScopeAdmin).Error; err != nil {
+		return fmt.Errorf("normalize legacy API token scopes: %w", err)
+	}
+	indexes := []string{
+		"idx_api_tokens_kind",
+		"idx_api_tokens_subject_admin_id",
+		"idx_api_tokens_created_by_admin_id",
+	}
+	for _, index := range indexes {
+		if db.Migrator().HasIndex(&model.ApiToken{}, index) {
+			continue
+		}
+		if err := db.Migrator().CreateIndex(&model.ApiToken{}, index); err != nil {
+			return fmt.Errorf("create %s: %w", index, err)
+		}
+	}
+	return nil
+}
+
+func ensureDefaultAdminRolesAndOwners() error {
+	if !db.Migrator().HasTable(&model.AdminRole{}) {
+		return nil
+	}
+	roleIDs := make(map[string]int)
+	for _, role := range model.DefaultAdminRoles() {
+		var existing model.AdminRole
+		err := db.Where("slug = ?", role.Slug).First(&existing).Error
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			if createErr := db.Create(&role).Error; createErr != nil {
+				return createErr
+			}
+			existing = role
+		} else if err != nil {
+			return err
+		}
+		roleIDs[existing.Slug] = existing.Id
+	}
+	ownerRoleID := roleIDs[model.AdminRoleSlugOwner]
+	adminRoleID := roleIDs[model.AdminRoleSlugAdministrator]
+	if ownerRoleID == 0 || adminRoleID == 0 {
+		return nil
+	}
+
+	var users []model.User
+	if err := db.Order("id ASC").Find(&users).Error; err != nil {
+		return err
+	}
+	hasOwner := false
+	for _, u := range users {
+		if u.RoleId == ownerRoleID {
+			hasOwner = true
+			break
+		}
+	}
+	for i, u := range users {
+		updates := map[string]any{}
+		if u.RoleId == 0 {
+			if !hasOwner && i == 0 {
+				updates["role_id"] = ownerRoleID
+				hasOwner = true
+			} else {
+				updates["role_id"] = adminRoleID
+			}
+		}
+		if strings.TrimSpace(u.Status) == "" {
+			updates["status"] = model.AdminStatusActive
+		}
+		if len(updates) > 0 {
+			if err := db.Model(&model.User{}).Where("id = ?", u.Id).Updates(updates).Error; err != nil {
+				return err
+			}
+		}
+	}
+
+	// Backfill legacy clients without an owner to the primary owner admin.
+	if db.Migrator().HasTable(&model.ClientRecord{}) && db.Migrator().HasColumn(&model.ClientRecord{}, "owner_admin_id") {
+		var ownerUser model.User
+		if err := db.Where("role_id = ?", ownerRoleID).Order("id ASC").First(&ownerUser).Error; err == nil && ownerUser.Id > 0 {
+			_ = db.Model(&model.ClientRecord{}).
+				Where("owner_admin_id IS NULL OR owner_admin_id = 0").
+				UpdateColumn("owner_admin_id", ownerUser.Id).Error
+		}
+	}
+	// Ensure inbound usage_multiplier defaults to 1.0 where NULL or <= 0.
+	if db.Migrator().HasTable(&model.Inbound{}) && db.Migrator().HasColumn(&model.Inbound{}, "usage_multiplier") {
+		_ = db.Model(&model.Inbound{}).
+			Where("usage_multiplier IS NULL OR usage_multiplier <= 0").
+			UpdateColumn("usage_multiplier", 1.0).Error
+	}
+	return nil
+}
+
 func initModels() error {
 	if err := dropSnapshotRevisionTriggers(db); err != nil {
+		return err
+	}
+	if err := migrateApiTokenDelegationSchema(); err != nil {
 		return err
 	}
 	if err := migrateClientKeepAliveRangeColumn(); err != nil {
@@ -172,6 +295,9 @@ func initModels() error {
 	}
 	models := allModels()
 	for _, mdl := range models {
+		if _, isAPIToken := mdl.(*model.ApiToken); isAPIToken {
+			continue
+		}
 		if IsPostgres() && postgresModelSettled(mdl) {
 			continue
 		}
@@ -183,6 +309,9 @@ func initModels() error {
 			log.Printf("Error auto migrating model: %v", err)
 			return err
 		}
+	}
+	if err := ensureDefaultAdminRolesAndOwners(); err != nil {
+		return err
 	}
 	if err := dropLegacyInboundPortUnique(); err != nil {
 		return err

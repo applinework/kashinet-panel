@@ -1,0 +1,62 @@
+name: Build Custom Heimdall Panel (linux-amd64)
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Setup Go 1.26
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Build Frontend & Typecheck
+        working-directory: frontend
+        run: |
+          npm ci
+          npm run typecheck
+          npm run build
+
+      - name: Build Panel Binary (linux-amd64)
+        env:
+          CGO_ENABLED: "1"
+          GOOS: linux
+          GOARCH: amd64
+          GOAMD64: v1
+        run: |
+          go mod tidy
+          go build -trimpath -buildvcs=false -ldflags='-s -w' -o x-ui .
+          tar -czf heimdall-custom-linux-amd64.tar.gz x-ui upgrade-inplace.sh
+
+      - name: Upload Release Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: heimdall-custom-linux-amd64
+          path: heimdall-custom-linux-amd64.tar.gz
+
+      - name: Publish Latest Release Asset
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if gh release view latest >/dev/null 2>&1; then
+            gh release upload latest heimdall-custom-linux-amd64.tar.gz --clobber
+          else
+            gh release create latest heimdall-custom-linux-amd64.tar.gz --title "KashiNet Panel (Latest)" --notes "Automated linux-amd64 build."
+          fi
