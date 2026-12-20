@@ -149,6 +149,39 @@ func migrateClientKeepAliveRangeColumn() error {
 	return migrator.AddColumn(&model.ClientRecord{}, "KeepAliveRange")
 }
 
+func migrateUsersSchemaAdditive() error {
+	if !db.Migrator().HasTable(&model.User{}) {
+		return db.AutoMigrate(&model.User{})
+	}
+	fields := []string{
+		"LoginEpoch",
+		"RoleId",
+		"Status",
+		"DataLimit",
+		"UsedBytes",
+		"TelegramID",
+		"DiscordWebhook",
+		"SupportURL",
+		"ProfileTitle",
+		"SubscriptionDomain",
+		"SubscriptionTemplatePath",
+		"Note",
+		"NotificationFiltersJSON",
+		"PermissionOverridesJSON",
+		"CreatedAt",
+		"UpdatedAt",
+	}
+	for _, f := range fields {
+		if db.Migrator().HasColumn(&model.User{}, f) {
+			continue
+		}
+		if err := db.Migrator().AddColumn(&model.User{}, f); err != nil {
+			return fmt.Errorf("add users.%s: %w", f, err)
+		}
+	}
+	return nil
+}
+
 func migrateApiTokenDelegationSchema() error {
 	if !db.Migrator().HasTable(&model.ApiToken{}) {
 		return db.AutoMigrate(&model.ApiToken{})
@@ -296,6 +329,13 @@ func initModels() error {
 	models := allModels()
 	for _, mdl := range models {
 		if _, isAPIToken := mdl.(*model.ApiToken); isAPIToken {
+			continue
+		}
+		if _, isUser := mdl.(*model.User); isUser {
+			if err := migrateUsersSchemaAdditive(); err != nil {
+				log.Printf("Error migrating users schema: %v", err)
+				return err
+			}
 			continue
 		}
 		if IsPostgres() && postgresModelSettled(mdl) {

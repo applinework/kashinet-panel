@@ -44,7 +44,7 @@ const (
 // User represents a user/administrator account in the 3x-ui reseller panel.
 type User struct {
 	Id         int    `json:"id" gorm:"primaryKey;autoIncrement"`
-	Username   string `json:"username" gorm:"uniqueIndex;not null"`
+	Username   string `json:"username" gorm:"uniqueIndex"`
 	Password   string `json:"password"`
 	LoginEpoch int64  `json:"-" gorm:"default:0"`
 
