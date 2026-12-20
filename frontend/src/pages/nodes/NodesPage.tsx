@@ -9,10 +9,12 @@ import {
   Col,
   ConfigProvider,
   Input,
+  InputNumber,
   Layout,
   Modal,
   Result,
   Row,
+  Space,
   Spin,
   Statistic,
   Typography,
@@ -22,6 +24,8 @@ import {
   CheckCircleOutlined,
   CloseCircleOutlined,
   CloudServerOutlined,
+  CopyOutlined,
+  RocketOutlined,
   ThunderboltOutlined,
 } from '@ant-design/icons';
 
@@ -109,6 +113,45 @@ export default function NodesPage() {
   const [trustCa, setTrustCa] = useState('');
   const [copyingCa, setCopyingCa] = useState(false);
   const [savingTrustCa, setSavingTrustCa] = useState(false);
+  const [quickInstallOpen, setQuickInstallOpen] = useState(false);
+  const [quickInstallPort, setQuickInstallPort] = useState<number>(2096);
+  const [quickInstallCa, setQuickInstallCa] = useState('');
+  const [loadingQuickCa, setLoadingQuickCa] = useState(false);
+
+  const openQuickInstall = useCallback(async () => {
+    setQuickInstallOpen(true);
+    if (quickInstallCa) return;
+    setLoadingQuickCa(true);
+    try {
+      const msg = await HttpUtil.post<{ caCert: string }>('/panel/api/nodes/mtls/ca');
+      const ca = msg?.obj?.caCert;
+      if (msg?.success && ca) {
+        setQuickInstallCa(ca);
+      } else {
+        messageApi.error(msg?.msg || t('pages.nodes.mtls.caFailed'));
+      }
+    } catch {
+      messageApi.error(t('pages.nodes.mtls.caFailed'));
+    } finally {
+      setLoadingQuickCa(false);
+    }
+  }, [quickInstallCa, messageApi, t]);
+
+  const quickInstallCmd = useMemo(() => {
+    if (!quickInstallCa) return '';
+    const b64 = window.btoa(quickInstallCa).replace(/\s+/g, '');
+    return `bash <(curl -fsSL https://raw.githubusercontent.com/applinework/kashinet-panel/main/install-node.sh) --port ${quickInstallPort || 2096} --ca-b64 "${b64}"`;
+  }, [quickInstallCa, quickInstallPort]);
+
+  const onCopyQuickCmd = useCallback(async () => {
+    if (!quickInstallCmd) return;
+    try {
+      await navigator.clipboard.writeText(quickInstallCmd);
+      messageApi.success('One-click Node install command copied!');
+    } catch {
+      messageApi.error('Copy failed');
+    }
+  }, [quickInstallCmd, messageApi]);
 
   const onCopyNodeCa = useCallback(async () => {
     setCopyingCa(true);
@@ -360,7 +403,22 @@ export default function NodesPage() {
               ) : (
                 <Row gutter={[isMobile ? 8 : 16, isMobile ? 8 : 12]}>
                   <Col span={24}>
-                    <Card size="small" hoverable className="summary-card">
+                    <Card
+                      size="small"
+                      hoverable
+                      className="summary-card"
+                      title="Nodes Overview"
+                      extra={
+                        <Button
+                          type="primary"
+                          size="small"
+                          icon={<RocketOutlined />}
+                          onClick={openQuickInstall}
+                        >
+                          Quick Install Node (1-Click mTLS)
+                        </Button>
+                      }
+                    >
                       <Row gutter={[16, isMobile ? 16 : 12]}>
                         <Col xs={12} sm={12} md={6}>
                           <Statistic
@@ -472,6 +530,49 @@ export default function NodesPage() {
           </Typography.Paragraph>
           <Button type="primary" onClick={onSaveTrustCa} loading={savingTrustCa} block>
             {t('pages.nodes.mtls.save')}
+          </Button>
+        </Modal>
+        <Modal
+          open={quickInstallOpen}
+          title={
+            <Space>
+              <RocketOutlined />
+              <span>Quick Install Headless mTLS Node</span>
+            </Space>
+          }
+          width={640}
+          footer={null}
+          onCancel={() => setQuickInstallOpen(false)}
+          destroyOnHidden
+        >
+          <Typography.Paragraph type="secondary" style={{ marginTop: 0 }}>
+            Run this single command on any fresh Ubuntu/Debian server. It automatically installs the node binary + Xray-core, binds your Master Panel mTLS CA certificate, generates a TLS cert, and prints the ready-to-paste Node credentials.
+          </Typography.Paragraph>
+          <Space align="center" style={{ marginBottom: 12 }}>
+            <Typography.Text strong>Node API Port:</Typography.Text>
+            <InputNumber
+              min={1024}
+              max={65535}
+              value={quickInstallPort}
+              onChange={(v) => setQuickInstallPort(Number(v) || 2096)}
+            />
+          </Space>
+          <Spin spinning={loadingQuickCa}>
+            <Input.TextArea
+              readOnly
+              rows={4}
+              value={quickInstallCmd}
+              style={{ fontFamily: 'monospace', fontSize: 12, marginBottom: 12 }}
+            />
+          </Spin>
+          <Button
+            type="primary"
+            icon={<CopyOutlined />}
+            disabled={!quickInstallCmd}
+            onClick={onCopyQuickCmd}
+            block
+          >
+            Copy One-Click Install Command
           </Button>
         </Modal>
       </Layout>
