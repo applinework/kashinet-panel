@@ -1,6 +1,6 @@
 import { useCallback, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Alert, Select, Switch } from 'antd';
+import { Alert, Button, Select, Switch } from 'antd';
 
 import { selectTagRender } from '@/components/form';
 import { SettingListItem } from '@/components/ui';
@@ -50,6 +50,47 @@ export default function RoutingBasic({ templateSettings, setTemplateSettings }: 
   const ipv4Domains = ruleGetter(templateSettings, 'IPv4', 'domain');
 
   const torrentActive = BITTORRENT_PROTOCOLS.every((p) => blockedProtocols.includes(p));
+  const adsDomains = ['geosite:category-ads-all', 'ext:geosite_IR.dat:category-ads-all'];
+  const adsBlockActive = adsDomains.some((d) => blockedDomains.includes(d));
+  const quicBlockActive = useMemo(() => {
+    const rules = templateSettings?.routing?.rules ?? [];
+    return rules.some(
+      (r) =>
+        r?.outboundTag === 'blocked'
+        && String(r?.port ?? '') === '443'
+        && String(r?.network ?? '').toLowerCase() === 'udp',
+    );
+  }, [templateSettings?.routing?.rules]);
+  const applyIranPreset = useCallback(() => {
+    mutate((tt) => {
+      if (!tt.routing) tt.routing = { domainStrategy: 'IPIfNonMatch', rules: [] };
+      if (!Array.isArray(tt.routing.rules)) tt.routing.rules = [];
+      tt.routing.rules = tt.routing.rules.filter(
+        (r) =>
+          !(
+            r?.outboundTag === 'blocked'
+            && String(r?.port ?? '') === '443'
+            && String(r?.network ?? '').toLowerCase() === 'udp'
+          ),
+      );
+      tt.routing.rules.unshift({
+        type: 'field',
+        port: '443',
+        network: 'udp',
+        outboundTag: 'blocked',
+      });
+      const nextProto = Array.from(new Set([...ruleGetter(tt, 'blocked', 'protocol'), ...BITTORRENT_PROTOCOLS]));
+      ruleSetter(tt, 'blocked', 'protocol', nextProto);
+      const nextDomains = Array.from(
+        new Set([...ruleGetter(tt, 'blocked', 'domain'), ...adsDomains, 'ext:geosite_IR.dat:ir']),
+      );
+      ruleSetter(tt, 'blocked', 'domain', nextDomains);
+      const nextIPs = Array.from(
+        new Set([...ruleGetter(tt, 'blocked', 'ip'), 'geoip:private', 'ext:geoip_IR.dat:ir']),
+      );
+      ruleSetter(tt, 'blocked', 'ip', nextIPs);
+    });
+  }, [mutate]);
   const defaultOutboundTag = getDefaultOutboundTag(templateSettings);
   const defaultOutboundOptions = useMemo(() => {
     const tags = new Set<string>(['direct', 'blocked']);
@@ -97,6 +138,69 @@ export default function RoutingBasic({ templateSettings, setTemplateSettings }: 
               })
             }
           />
+        }
+      />
+
+      <SettingListItem
+        title="Instagram & Mobile Boost (Block QUIC / UDP 443)"
+        description="Prevents 2-5s QUIC stall on Instagram Reels & mobile TCP configs (keep OFF for Hysteria2-only servers)"
+        paddings="small"
+        control={
+          <Switch
+            checked={quicBlockActive}
+            onChange={(checked) =>
+              mutate((tt) => {
+                if (!tt.routing) tt.routing = { domainStrategy: 'IPIfNonMatch', rules: [] };
+                if (!Array.isArray(tt.routing.rules)) tt.routing.rules = [];
+                tt.routing.rules = tt.routing.rules.filter(
+                  (r) =>
+                    !(
+                      r?.outboundTag === 'blocked'
+                      && String(r?.port ?? '') === '443'
+                      && String(r?.network ?? '').toLowerCase() === 'udp'
+                    ),
+                );
+                if (checked) {
+                  tt.routing.rules.unshift({
+                    type: 'field',
+                    port: '443',
+                    network: 'udp',
+                    outboundTag: 'blocked',
+                  });
+                }
+              })
+            }
+          />
+        }
+      />
+
+      <SettingListItem
+        title="Block Ads (AdBlock)"
+        description="Blocks geosite:category-ads-all & Iranian ad domains automatically"
+        paddings="small"
+        control={
+          <Switch
+            checked={adsBlockActive}
+            onChange={(checked) =>
+              mutate((tt) => {
+                const next = checked
+                  ? Array.from(new Set([...blockedDomains, ...adsDomains]))
+                  : blockedDomains.filter((d) => !adsDomains.includes(d));
+                ruleSetter(tt, 'blocked', 'domain', next);
+              })
+            }
+          />
+        }
+      />
+
+      <SettingListItem
+        title="Iran Network One-Click Preset (قوانین نت ایران)"
+        description="Automatically blocks QUIC (UDP 443), Ads, BitTorrent, Private IPs & Iran IPs/Domains"
+        paddings="small"
+        control={
+          <Button type="primary" size="small" onClick={applyIranPreset}>
+            Apply Iran Preset
+          </Button>
         }
       />
 
