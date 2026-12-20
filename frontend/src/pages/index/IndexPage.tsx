@@ -473,7 +473,7 @@ export default function IndexPage() {
                           <div className="orb-event-left">
                             <span className="orb-event-dot orb-dot-violet" />
                             <div>
-                              <div className="orb-event-title">{t('pages.index.charts')}</div>
+                              <div className="orb-event-title">{t('pages.index.charts', 'Charts')}</div>
                               <div className="orb-event-sub">
                                 {t('pages.index.systemHistoryTitle')} &{' '}
                                 {t('pages.index.xrayMetricsTitle')}

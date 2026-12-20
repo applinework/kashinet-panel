@@ -33,6 +33,7 @@ jobs:
           npm install --legacy-peer-deps
           npx tsc --noEmit
           npm run build
+          cat ../internal/web/dist/index.html
 
       - name: Test Migration & Build Panel Binary (linux-amd64)
         env:

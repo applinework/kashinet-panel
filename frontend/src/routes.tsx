@@ -1,9 +1,10 @@
-import { Suspense } from 'react';
+import { lazy, Suspense } from 'react';
 import { createBrowserRouter, type RouteObject } from 'react-router';
 import { Spin } from 'antd';
 
-import PanelLayout from '@/layouts/PanelLayout';
 import { PANEL_ROUTES } from '@/routes/panelRoutes';
+
+const PanelLayout = lazy(() => import('@/layouts/PanelLayout'));
 
 function withSuspense(node: React.ReactNode) {
   return (
@@ -29,7 +30,7 @@ function withSuspense(node: React.ReactNode) {
 export const routes: RouteObject[] = [
   {
     path: '/',
-    element: <PanelLayout />,
+    element: withSuspense(<PanelLayout />),
     children: PANEL_ROUTES.map((route) => {
       const element = withSuspense(<route.component />);
       return route.path === '/' ? { index: true, element } : { path: route.path.slice(1), element };
