@@ -176,6 +176,28 @@ func migrateAdminRolesSchemaAdditive() error {
 	return nil
 }
 
+func migrateInboundsSchemaAdditive() error {
+	if !db.Migrator().HasTable(&model.Inbound{}) {
+		return db.AutoMigrate(&model.Inbound{})
+	}
+	stmt := &gorm.Statement{DB: db}
+	if err := stmt.Parse(&model.Inbound{}); err != nil || stmt.Schema == nil {
+		return fmt.Errorf("parse Inbound schema: %w", err)
+	}
+	for _, field := range stmt.Schema.Fields {
+		if field.DBName == "" || field.IgnoreMigration || field.PrimaryKey {
+			continue
+		}
+		if db.Migrator().HasColumn(&model.Inbound{}, field.DBName) {
+			continue
+		}
+		if err := db.Migrator().AddColumn(&model.Inbound{}, field.Name); err != nil {
+			return fmt.Errorf("add inbounds.%s: %w", field.DBName, err)
+		}
+	}
+	return nil
+}
+
 func migrateClientsSchemaAdditive() error {
 	if !db.Migrator().HasTable(&model.ClientRecord{}) {
 		return db.AutoMigrate(&model.ClientRecord{})
@@ -419,6 +441,13 @@ func initModels() error {
 		if _, isClient := mdl.(*model.ClientRecord); isClient {
 			if err := migrateClientsSchemaAdditive(); err != nil {
 				log.Printf("Error migrating clients schema: %v", err)
+				return err
+			}
+			continue
+		}
+		if _, isInbound := mdl.(*model.Inbound); isInbound {
+			if err := migrateInboundsSchemaAdditive(); err != nil {
+				log.Printf("Error migrating inbounds schema: %v", err)
 				return err
 			}
 			continue
