@@ -24,8 +24,12 @@ type ApiTokenView struct {
 	Token     string `json:"token,omitempty" example:"new-token-string"`
 	Enabled   bool   `json:"enabled" example:"true"`
 	CreatedAt int64  `json:"createdAt" example:"1736000000"`
-	Scope     string `json:"scope" example:"admin"`
-	ExpiresAt int64  `json:"expiresAt" example:"0"`
+	Scope            string   `json:"scope" example:"admin"`
+	ExpiresAt        int64    `json:"expiresAt" example:"0"`
+	Kind             string   `json:"kind,omitempty"`
+	SubjectAdminId   *int     `json:"subjectAdminId,omitempty"`
+	CreatedByAdminId *int     `json:"createdByAdminId,omitempty"`
+	Scopes           []string `json:"scopes,omitempty"`
 }
 
 func apiTokenCreatedAtSeconds(createdAt int64) int64 {

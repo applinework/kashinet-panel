@@ -27,18 +27,6 @@ type ApiTokenCreateOptions struct {
 	ExpiresAt        int64
 }
 
-type ApiTokenView struct {
-	Id               int      `json:"id"`
-	Name             string   `json:"name"`
-	Token            string   `json:"token"`
-	Kind             string   `json:"kind"`
-	SubjectAdminId   *int     `json:"subjectAdminId,omitempty"`
-	CreatedByAdminId *int     `json:"createdByAdminId,omitempty"`
-	Scopes           []string `json:"scopes,omitempty"`
-	ExpiresAt        int64    `json:"expiresAt"`
-	Enabled          bool     `json:"enabled"`
-}
-
 func (s *ApiTokenService) CreateWithOptions(opts ApiTokenCreateOptions) (*ApiTokenView, error) {
 	name := strings.TrimSpace(opts.Name)
 	if name == "" {
