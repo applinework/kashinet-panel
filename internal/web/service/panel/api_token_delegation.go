@@ -27,10 +27,22 @@ type ApiTokenCreateOptions struct {
 	ExpiresAt        int64
 }
 
-func (s *ApiTokenService) CreateWithOptions(opts ApiTokenCreateOptions) (string, error) {
+type ApiTokenView struct {
+	Id               int      `json:"id"`
+	Name             string   `json:"name"`
+	Token            string   `json:"token"`
+	Kind             string   `json:"kind"`
+	SubjectAdminId   *int     `json:"subjectAdminId,omitempty"`
+	CreatedByAdminId *int     `json:"createdByAdminId,omitempty"`
+	Scopes           []string `json:"scopes,omitempty"`
+	ExpiresAt        int64    `json:"expiresAt"`
+	Enabled          bool     `json:"enabled"`
+}
+
+func (s *ApiTokenService) CreateWithOptions(opts ApiTokenCreateOptions) (*ApiTokenView, error) {
 	name := strings.TrimSpace(opts.Name)
 	if name == "" {
-		return "", errors.New("api token name is required")
+		return nil, errors.New("api token name is required")
 	}
 	kind := strings.TrimSpace(opts.Kind)
 	if kind == "" {
@@ -38,7 +50,7 @@ func (s *ApiTokenService) CreateWithOptions(opts ApiTokenCreateOptions) (string,
 	}
 	raw := make([]byte, 32)
 	if _, err := rand.Read(raw); err != nil {
-		return "", err
+		return nil, err
 	}
 	plaintext := hex.EncodeToString(raw)
 	sum := sha256.Sum256([]byte(plaintext))
@@ -73,7 +85,17 @@ func (s *ApiTokenService) CreateWithOptions(opts ApiTokenCreateOptions) (string,
 		Enabled:          true,
 	}
 	if err := database.GetDB().Create(row).Error; err != nil {
-		return "", err
+		return nil, err
 	}
-	return plaintext, nil
+	return &ApiTokenView{
+		Id:               row.Id,
+		Name:             row.Name,
+		Token:            plaintext,
+		Kind:             row.Kind,
+		SubjectAdminId:   row.SubjectAdminId,
+		CreatedByAdminId: row.CreatedByAdminId,
+		Scopes:           append([]string(nil), opts.Scopes...),
+		ExpiresAt:        row.ExpiresAt,
+		Enabled:          row.Enabled,
+	}, nil
 }
