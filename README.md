@@ -1,3 +1,24 @@
+# KashiNet Panel (`3x-ui v3.12.0` Reseller Edition)
+
+**KashiNet Panel** combines **MHSanaei 3x-ui v3.12.0** (Xray-core v26.11.9, AmneziaWG, TUIC v5, MASQUE, Multi-Device WireGuard, HWID limits, Sub Balancers, MCP Server) with a full **Multi-Admin / Reseller RBAC** system, delegated per-admin Bot API tokens, custom **Glassy V2 + Orbix Bento** UI, **Crimson Eye** login, **One-Click Headless mTLS Node** installer, and zero-data-loss additive SQLite/PostgreSQL migrations.
+
+## Quick Install & Upgrade
+
+### 1) Safe In-Place Upgrade (Preserves DB, Admins, Clients & Inbounds)
+```bash
+bash <(curl -Ls https://raw.githubusercontent.com/applinework/kashinet-panel/main/upgrade-inplace.sh)
+```
+
+### 2) Fresh Install on a New Server
+```bash
+bash <(curl -Ls https://raw.githubusercontent.com/MHSanaei/3x-ui/v3.12.0/install.sh) && bash <(curl -Ls https://raw.githubusercontent.com/applinework/kashinet-panel/main/upgrade-inplace.sh)
+```
+
+### 3) Headless mTLS Node Install
+Open **Nodes** inside the panel and click **Quick Install Node (1-Click mTLS)** to copy the ready-to-run `install-node.sh` command bound to your Master CA certificate.
+
+---
+
 [English](/README.md) | [فارسی](/README.fa_IR.md) | [العربية](/README.ar_EG.md) | [中文](/README.zh_CN.md) | [Español](/README.es_ES.md) | [Русский](/README.ru_RU.md) | [Türkçe](/README.tr_TR.md)
 
 <p align="center">
