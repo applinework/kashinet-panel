@@ -5,7 +5,7 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 )
 
-func (s *InboundService) DisableClientsByOwnerAdminID(ownerAdminID int) (bool, int, error) {
+func (s *InboundService) DisableClientsByOwnerAdminID(ownerAdminID int) (bool, int64, error) {
 	if ownerAdminID <= 0 {
 		return false, 0, nil
 	}
@@ -18,15 +18,14 @@ func (s *InboundService) DisableClientsByOwnerAdminID(ownerAdminID int) (bool, i
 	if res.Error != nil {
 		return false, 0, res.Error
 	}
-	n := int(res.RowsAffected)
-	return n > 0, n, nil
+	return res.RowsAffected > 0, res.RowsAffected, nil
 }
 
-func (s *InboundService) DisableClientsByDisabledOwnerAdminID(ownerAdminID int) (bool, int, error) {
+func (s *InboundService) DisableClientsByDisabledOwnerAdminID(ownerAdminID int) (bool, int64, error) {
 	return s.DisableClientsByOwnerAdminID(ownerAdminID)
 }
 
-func (s *InboundService) EnableClientsDisabledByOwnerAdminID(ownerAdminID int) (bool, int, error) {
+func (s *InboundService) EnableClientsDisabledByOwnerAdminID(ownerAdminID int) (bool, int64, error) {
 	if ownerAdminID <= 0 {
 		return false, 0, nil
 	}
@@ -39,10 +38,9 @@ func (s *InboundService) EnableClientsDisabledByOwnerAdminID(ownerAdminID int) (
 	if res.Error != nil {
 		return false, 0, res.Error
 	}
-	n := int(res.RowsAffected)
-	return n > 0, n, nil
+	return res.RowsAffected > 0, res.RowsAffected, nil
 }
 
-func (s *InboundService) EnableEligibleClientsByOwnerAdminID(ownerAdminID int) (bool, int, error) {
+func (s *InboundService) EnableEligibleClientsByOwnerAdminID(ownerAdminID int) (bool, int64, error) {
 	return s.EnableClientsDisabledByOwnerAdminID(ownerAdminID)
 }
