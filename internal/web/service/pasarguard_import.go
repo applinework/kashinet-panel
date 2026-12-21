@@ -19,7 +19,9 @@ import (
 	"time"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
+	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/logger"
+	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
 )
@@ -750,6 +752,9 @@ func (s *ServerService) ImportPasarGuardBackup(file multipart.File, filename str
 			"year":     365,
 		}
 
+		clientBatch := make([]model.ClientRecord, 0, len(ds.Users))
+		trafficBatch := make([]xray.ClientTraffic, 0, len(ds.Users))
+
 		for _, u := range ds.Users {
 			email := strings.TrimSpace(pgStr(u, "username"))
 			if email == "" {
@@ -814,62 +819,57 @@ func (s *ServerService) ImportPasarGuardBackup(file multipart.File, filename str
 			}
 			srcUID := pgInt64(u, "id")
 			subID := deterministicPGAlnum("kashinet-sub:"+email+":"+uuidVal, 16)
-			clientGUID := deterministicPGUUID("kashinet-guid:" + email + ":" + uuidVal)
+			hwidLimit := int(pgInt64(u, "hwid_limit"))
 
-			clientRow := map[string]any{
-				"email":                      email,
-				"client_guid":                clientGUID,
-				"sub_id":                     subID,
-				"uuid":                       uuidVal,
-				"password":                   password,
-				"auth":                       auth,
-				"flow":                       flow,
-				"security":                   security,
-				"reverse":                    "",
-				"wg_private_key":             getPS("wireguard", "private_key"),
-				"wg_public_key":              getPS("wireguard", "public_key"),
-				"wg_allowed_ips":             "",
-				"wg_pre_shared_key":          "",
-				"wg_keep_alive":              0,
-				"secret":                     "",
-				"ad_tag":                     "",
-				"limit_ip":                   pgInt64(u, "hwid_limit"),
-				"upload_mbps":                0,
-				"download_mbps":              0,
-				"total_gb":                   totalBytes,
-				"expiry_time":                expiryMs,
-				"enable":                     enable,
-				"tg_id":                      0,
-				"group_name":                 userGroupMap[srcUID],
-				"comment":                    pgStr(u, "note"),
-				"reset":                      resetDays,
-				"owner_admin_id":             ownerID,
-				"disabled_by_owner_admin_id": 0,
-				"created_by_admin_id":        ownerID,
-				"created_at":                 createdAt,
-				"updated_at":                 updatedAt,
-			}
-			if err := tx.Table("clients").Create(clientRow).Error; err != nil {
-				return fmt.Errorf("insert client %s: %w", email, err)
-			}
-			if tx.Migrator().HasTable("client_traffics") {
-				trafficRow := map[string]any{
-					"inbound_id":  0,
-					"enable":      enable,
-					"email":       email,
-					"up":          0,
-					"down":        usedBytes,
-					"expiry_time": expiryMs,
-					"total":       totalBytes,
-					"reset":       resetDays,
-					"last_online": lastOnline,
-				}
-				if err := tx.Table("client_traffics").Create(trafficRow).Error; err != nil {
-					return fmt.Errorf("insert client_traffics %s: %w", email, err)
-				}
-			}
+			clientBatch = append(clientBatch, model.ClientRecord{
+				Email:            email,
+				SubID:            subID,
+				UUID:             uuidVal,
+				Password:         password,
+				Auth:             auth,
+				Flow:             flow,
+				Security:         security,
+				PrivateKey:       getPS("wireguard", "private_key"),
+				PublicKey:        getPS("wireguard", "public_key"),
+				LimitIP:          hwidLimit,
+				LimitHwid:        hwidLimit,
+				TotalGB:          totalBytes,
+				ExpiryTime:       expiryMs,
+				Enable:           enable,
+				Group:            userGroupMap[srcUID],
+				Comment:          pgStr(u, "note"),
+				Reset:            resetDays,
+				TrafficReset:     "never",
+				TrafficResetDay:  1,
+				OwnerAdminId:     ownerID,
+				CreatedByAdminId: ownerID,
+				CreatedAt:        createdAt,
+				UpdatedAt:        updatedAt,
+			})
+			trafficBatch = append(trafficBatch, xray.ClientTraffic{
+				InboundId:  0,
+				Enable:     enable,
+				Email:      email,
+				Up:         0,
+				Down:       usedBytes,
+				ExpiryTime: expiryMs,
+				Total:      totalBytes,
+				Reset:      resetDays,
+				LastOnline: lastOnline,
+			})
 			emailSet[email] = true
 			report.UsersInserted++
+		}
+
+		if len(clientBatch) > 0 {
+			if err := tx.CreateInBatches(&clientBatch, 200).Error; err != nil {
+				return fmt.Errorf("batch insert clients: %w", err)
+			}
+		}
+		if len(trafficBatch) > 0 && tx.Migrator().HasTable("client_traffics") {
+			if err := tx.CreateInBatches(&trafficBatch, 200).Error; err != nil {
+				return fmt.Errorf("batch insert client_traffics: %w", err)
+			}
 		}
 
 		// 5. Optional subscription settings
