@@ -464,17 +464,11 @@ func (s *AdminService) Delete(id int) error {
 		return common.NewError("owner admin cannot be deleted")
 	}
 
-	var ownerUser model.User
-	if err := db.Where("role_id = ?", ownerRoleID).Order("id ASC").First(&ownerUser).Error; err != nil {
+	if _, err := s.RemoveAllUsers(id); err != nil {
 		return err
 	}
 
 	return db.Transaction(func(tx *gorm.DB) error {
-		if err := tx.Model(&model.ClientRecord{}).
-			Where("owner_admin_id = ?", id).
-			Update("owner_admin_id", ownerUser.Id).Error; err != nil {
-			return err
-		}
 		if err := tx.Model(&model.ClientRecord{}).
 			Where("disabled_by_owner_admin_id = ?", id).
 			Update("disabled_by_owner_admin_id", 0).Error; err != nil {

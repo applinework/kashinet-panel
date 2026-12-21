@@ -155,7 +155,11 @@ func (a *AdminController) del(c *gin.Context) {
 		jsonMsg(c, I18nWeb(c, "get"), err)
 		return
 	}
-	jsonMsg(c, "delete admin", a.adminService.Delete(id))
+	err = a.adminService.Delete(id)
+	if err == nil {
+		notifyClientsChanged()
+	}
+	jsonMsg(c, "delete admin", err)
 }
 
 func (a *AdminController) enable(c *gin.Context) {
