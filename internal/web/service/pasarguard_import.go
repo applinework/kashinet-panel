@@ -496,9 +496,11 @@ func (s *ServerService) ImportPasarGuardBackup(file multipart.File, filename str
 
 	kind, extractedPath, cleanup, err := extractPasarGuardSource(file, filename)
 	if err != nil {
+		logger.Errorf("[PasarGuardImport] extract failed: %v", err)
 		return nil, err
 	}
 	defer cleanup()
+	logger.Infof("[PasarGuardImport] extracted kind=%s path=%s", kind, extractedPath)
 
 	var ds *pgDataset
 	if kind == "pg_dump" {
@@ -507,8 +509,10 @@ func (s *ServerService) ImportPasarGuardBackup(file multipart.File, filename str
 		ds, err = parsePasarGuardSQLite(extractedPath)
 	}
 	if err != nil {
+		logger.Errorf("[PasarGuardImport] parse %s failed: %v", kind, err)
 		return nil, fmt.Errorf("failed to parse PasarGuard %s: %w", kind, err)
 	}
+	logger.Infof("[PasarGuardImport] parsed roles=%d admins=%d groups=%d users=%d", len(ds.Roles), len(ds.Admins), len(ds.Groups), len(ds.Users))
 
 	if errStop := s.stopXrayService(XrayOriginDatabaseRestore); errStop != nil {
 		logger.Warningf("Failed to stop Xray before PasarGuard import: %v", errStop)
@@ -520,6 +524,7 @@ func (s *ServerService) ImportPasarGuardBackup(file multipart.File, filename str
 		Mode:       mode,
 	}
 
+	logger.Infof("[PasarGuardImport] starting DB transaction (mode=%s)", mode)
 	err = db.Transaction(func(tx *gorm.DB) error {
 		if mode == "replace" {
 			clearTables := []string{

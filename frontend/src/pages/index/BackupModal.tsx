@@ -22,6 +22,7 @@ export default function BackupModal({ open, basePath: _basePath, onClose, onBusy
   const { t } = useTranslation();
   const isPostgres = window.X_UI_DB_TYPE === 'postgres';
   const [pgMode, setPgMode] = useState<'replace' | 'merge'>('replace');
+  const [pgLog, setPgLog] = useState<string>('');
 
   function exportDb() {
     window.location.href = (window.X_UI_BASE_PATH || '') + 'panel/api/server/getDb';
@@ -82,20 +83,32 @@ export default function BackupModal({ open, basePath: _basePath, onClose, onBusy
       formData.append('mode', pgMode);
       formData.append('migrateSettings', 'true');
 
-      onClose();
+      const sizeMb = (pgFile.size / (1024 * 1024)).toFixed(2);
+      setPgLog(`Selected: ${pgFile.name} (${sizeMb} MB), mode=${pgMode}\nUploading to /panel/api/server/importPasarGuard...`);
       onBusy({ busy: true, tip: 'Importing PasarGuard backup…' });
 
-      const upload = await HttpUtil.post('/panel/api/server/importPasarGuard', formData, {
-        headers: { 'Content-Type': 'multipart/form-data' },
-      });
-      if (!upload?.success) {
-        onBusy({ busy: false });
-        return;
-      }
+      try {
+        const upload = await HttpUtil.post('/panel/api/server/importPasarGuard', formData, {
+          headers: { 'Content-Type': 'multipart/form-data' },
+        });
+        if (!upload?.success) {
+          setPgLog((prev) => `${prev}\nServer error: ${upload?.msg || JSON.stringify(upload)}`);
+          onBusy({ busy: false });
+          return;
+        }
 
-      onBusy({ busy: true, tip: `${t('pages.settings.restartPanel')}…` });
-      await PromiseUtil.sleep(5000);
-      window.location.reload();
+        setPgLog((prev) => `${prev}\nSuccess!\n${JSON.stringify(upload.obj, null, 2)}`);
+        onBusy({ busy: true, tip: `${t('pages.settings.restartPanel')}…` });
+        await PromiseUtil.sleep(5000);
+        window.location.reload();
+      } catch (err: unknown) {
+        const e = err as { message?: string; status?: number; response?: { data?: unknown } };
+        setPgLog(
+          (prev) =>
+            `${prev}\nFetch error: ${e?.message || String(err)}${e?.status ? ` (HTTP ${e.status})` : ''}${e?.response?.data ? `\nResponse: ${JSON.stringify(e.response.data)}` : ''}`,
+        );
+        onBusy({ busy: false });
+      }
     });
     fileInput.click();
   }
@@ -189,6 +202,25 @@ export default function BackupModal({ open, basePath: _basePath, onClose, onBusy
           <Button type="primary" aria-label={t('pages.index.importDatabase')} onClick={importDb} icon={<UploadOutlined />} />
         </div>
       </div>
+      {pgLog && (
+        <pre
+          style={{
+            marginTop: 12,
+            padding: 10,
+            borderRadius: 6,
+            background: '#0f172a',
+            color: '#e2e8f0',
+            fontSize: 12,
+            maxHeight: 200,
+            overflow: 'auto',
+            whiteSpace: 'pre-wrap',
+            direction: 'ltr',
+            textAlign: 'left',
+          }}
+        >
+          {pgLog}
+        </pre>
+      )}
     </Modal>
   );
 }

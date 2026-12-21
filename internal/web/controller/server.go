@@ -422,11 +422,14 @@ func (a *ServerController) importPasarGuard(c *gin.Context) {
 	_ = rc.SetReadDeadline(time.Now().Add(5 * time.Minute))
 	_ = rc.SetWriteDeadline(time.Now().Add(5 * time.Minute))
 
+	logger.Infof("[PasarGuardImport] incoming request contentLength=%d contentType=%s remote=%s", c.Request.ContentLength, c.GetHeader("Content-Type"), c.ClientIP())
+
 	file, header, err := c.Request.FormFile("file")
 	if err != nil {
 		file, header, err = c.Request.FormFile("db")
 	}
 	if err != nil {
+		logger.Errorf("[PasarGuardImport] FormFile failed: %v", err)
 		jsonMsg(c, I18nWeb(c, "pages.index.readDatabaseError"), err)
 		return
 	}
@@ -434,11 +437,15 @@ func (a *ServerController) importPasarGuard(c *gin.Context) {
 
 	mode := c.DefaultPostForm("mode", "replace")
 	migrateSettings := c.DefaultPostForm("migrateSettings", "true") != "false"
+	logger.Infof("[PasarGuardImport] file=%s size=%d mode=%s migrateSettings=%v", header.Filename, header.Size, mode, migrateSettings)
+
 	report, err := a.serverService.ImportPasarGuardBackup(file, header.Filename, mode, migrateSettings)
 	if err != nil {
+		logger.Errorf("[PasarGuardImport] failed: %v", err)
 		jsonMsg(c, I18nWeb(c, "pages.index.importDatabaseError"), err)
 		return
 	}
+	logger.Infof("[PasarGuardImport] completed: admins=%d users=%d onHold=%d", report.AdminsInserted, report.UsersInserted, report.OnHoldCount)
 	_ = a.panelService.RestartPanel(3 * time.Second)
 	jsonObj(c, report, nil)
 }
