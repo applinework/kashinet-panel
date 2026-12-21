@@ -418,6 +418,10 @@ func (a *ServerController) importDB(c *gin.Context) {
 // importPasarGuard migrates a PasarGuard backup (.zip, .tar.gz, .sql, .db, .sqlite3)
 // into this panel's database (admins, roles, groups, and users) and restarts the panel.
 func (a *ServerController) importPasarGuard(c *gin.Context) {
+	rc := http.NewResponseController(c.Writer)
+	_ = rc.SetReadDeadline(time.Now().Add(5 * time.Minute))
+	_ = rc.SetWriteDeadline(time.Now().Add(5 * time.Minute))
+
 	file, header, err := c.Request.FormFile("file")
 	if err != nil {
 		file, header, err = c.Request.FormFile("db")
