@@ -80,6 +80,7 @@ func (a *ServerController) initRouter(g *gin.RouterGroup) {
 	g.POST("/xraylogs/:count", a.getXrayLogs)
 	g.POST("/amneziawglogs/:count", a.getAmneziaWGLogs)
 	g.POST("/importDB", a.importDB)
+	g.POST("/importPasarGuard", a.importPasarGuard)
 	g.POST("/getNewEchCert", a.getNewEchCert)
 	g.POST("/getCertHash", a.getCertHash)
 	g.POST("/getRemoteCertHash", a.getRemoteCertHash)
@@ -412,6 +413,42 @@ func (a *ServerController) importDB(c *gin.Context) {
 	// browser's restartPanel follow-up can 401 once the imported users land (#6446).
 	_ = a.panelService.RestartPanel(3 * time.Second)
 	jsonObj(c, I18nWeb(c, "pages.index.importDatabaseSuccess"), nil)
+}
+
+// importPasarGuard migrates a PasarGuard backup (.zip, .tar.gz, .sql, .db, .sqlite3)
+// into this panel's database (admins, roles, groups, and users) and restarts the panel.
+func (a *ServerController) importPasarGuard(c *gin.Context) {
+	rc := http.NewResponseController(c.Writer)
+	_ = rc.SetReadDeadline(time.Now().Add(5 * time.Minute))
+	_ = rc.SetWriteDeadline(time.Now().Add(5 * time.Minute))
+
+	logger.Infof("[PasarGuardImport] incoming request contentLength=%d contentType=%s remote=%s", c.Request.ContentLength, c.GetHeader("Content-Type"), c.ClientIP())
+
+	file, header, err := c.Request.FormFile("file")
+	if err != nil {
+		file, header, err = c.Request.FormFile("db")
+	}
+	if err != nil {
+		logger.Errorf("[PasarGuardImport] FormFile failed: %v", err)
+		jsonMsg(c, I18nWeb(c, "pages.index.readDatabaseError"), err)
+		return
+	}
+	defer file.Close()
+
+	mode := c.DefaultPostForm("mode", "replace")
+	migrateSettings := c.DefaultPostForm("migrateSettings", "true") != "false"
+	importInbounds := c.DefaultPostForm("importInbounds", "true") != "false"
+	logger.Infof("[PasarGuardImport] file=%s size=%d mode=%s migrateSettings=%v importInbounds=%v", header.Filename, header.Size, mode, migrateSettings, importInbounds)
+
+	report, err := a.serverService.ImportPasarGuardBackup(file, header.Filename, mode, migrateSettings, importInbounds)
+	if err != nil {
+		logger.Errorf("[PasarGuardImport] failed: %v", err)
+		jsonMsg(c, I18nWeb(c, "pages.index.importDatabaseError"), err)
+		return
+	}
+	logger.Infof("[PasarGuardImport] completed: admins=%d users=%d onHold=%d", report.AdminsInserted, report.UsersInserted, report.OnHoldCount)
+	_ = a.panelService.RestartPanel(3 * time.Second)
+	jsonObj(c, report, nil)
 }
 
 // descendants publishes read-only summaries of the nodes this panel manages so
