@@ -17,7 +17,7 @@ import { ListGeneratorGrid } from '@/pg-ui/components/common/list-generator-grid
 import useDirDetection from '@/pg-ui/hooks/use-dir-detection'
 import { usePersistedViewMode } from '@/pg-ui/hooks/use-persisted-view-mode';
 import { cn } from '@/pg-ui/lib/utils';
-import { queryClient } from '@/pg-ui/utils/query-client';
+import { useQueryClient } from '@tanstack/react-query';
 import { getGetRolesQueryKey, getGetRolesSimpleQueryKey, useCreateRole, useDeleteRole, useGetRoles } from '@/pg-ui/service/api';
 import type { AdminRoleResponse } from '@/pg-ui/service/api';
 
@@ -39,6 +39,7 @@ interface AdminRolesListProps {
 export default function AdminRolesList({ isDialogOpen, onOpenChange }: AdminRolesListProps) {
   const { t } = useTranslation()
   const dir = useDirDetection()
+  const queryClient = useQueryClient()
   const [editingRole, setEditingRole] = useState<AdminRoleResponse | null>(null)
   const [isReadOnly, setIsReadOnly] = useState(false)
   const [searchQuery, setSearchQuery] = useState('')

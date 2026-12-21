@@ -132,7 +132,6 @@ const ExpandedRowContent = memo(
                   {!isOwnerTarget && onDisableAllActiveUsers && (
                     <DropdownMenuItem
                       onSelect={e => {
-                        e.preventDefault()
                         e.stopPropagation()
                         onDisableAllActiveUsers(row)
                       }}
@@ -144,7 +143,6 @@ const ExpandedRowContent = memo(
                   {!isOwnerTarget && onActivateAllDisabledUsers && (
                     <DropdownMenuItem
                       onSelect={e => {
-                        e.preventDefault()
                         e.stopPropagation()
                         onActivateAllDisabledUsers(row)
                       }}
@@ -157,7 +155,6 @@ const ExpandedRowContent = memo(
                     <DropdownMenuItem
                       className="text-destructive"
                       onSelect={e => {
-                        e.preventDefault()
                         e.stopPropagation()
                         onRemoveAllUsers(row)
                       }}
@@ -172,7 +169,6 @@ const ExpandedRowContent = memo(
                       <DropdownMenuItem
                         className="text-destructive"
                         onSelect={e => {
-                          e.preventDefault()
                           e.stopPropagation()
                           onDelete(row)
                         }}

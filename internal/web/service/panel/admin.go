@@ -464,22 +464,34 @@ func (s *AdminService) Delete(id int) error {
 		return common.NewError("owner admin cannot be deleted")
 	}
 
-	var ownedClients int64
-	if err := db.Model(&model.ClientRecord{}).Where("owner_admin_id = ?", id).Count(&ownedClients).Error; err != nil {
+	var ownerUser model.User
+	if err := db.Where("role_id = ?", ownerRoleID).Order("id ASC").First(&ownerUser).Error; err != nil {
 		return err
 	}
-	if ownedClients > 0 {
-		return common.NewError("admin owns clients and cannot be deleted")
-	}
 
-	res := db.Where("id = ?", id).Delete(&model.User{})
-	if res.Error != nil {
-		return res.Error
-	}
-	if res.RowsAffected == 0 {
-		return errors.New("admin not found")
-	}
-	return nil
+	return db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Model(&model.ClientRecord{}).
+			Where("owner_admin_id = ?", id).
+			Update("owner_admin_id", ownerUser.Id).Error; err != nil {
+			return err
+		}
+		if err := tx.Model(&model.ClientRecord{}).
+			Where("disabled_by_owner_admin_id = ?", id).
+			Update("disabled_by_owner_admin_id", 0).Error; err != nil {
+			return err
+		}
+		if err := tx.Where("subject_admin_id = ?", id).Delete(&model.ApiToken{}).Error; err != nil {
+			return err
+		}
+		res := tx.Where("id = ?", id).Delete(&model.User{})
+		if res.Error != nil {
+			return res.Error
+		}
+		if res.RowsAffected == 0 {
+			return errors.New("admin not found")
+		}
+		return nil
+	})
 }
 
 func (s *AdminService) SetEnabled(id int, enabled bool) error {

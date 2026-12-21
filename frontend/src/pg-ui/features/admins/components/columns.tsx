@@ -212,7 +212,6 @@ export const setupColumns = ({
               {onEdit && (
                 <DropdownMenuItem
                   onSelect={e => {
-                    e.preventDefault()
                     e.stopPropagation()
                     onEdit(row.original)
                   }}
@@ -224,7 +223,6 @@ export const setupColumns = ({
               {onResetUsage && (
                 <DropdownMenuItem
                   onSelect={e => {
-                    e.preventDefault()
                     e.stopPropagation()
                     onResetUsage(row.original)
                   }}
@@ -236,7 +234,6 @@ export const setupColumns = ({
               {!isOwnerTarget && toggleStatus && (
                 <DropdownMenuItem
                   onSelect={e => {
-                    e.preventDefault()
                     e.stopPropagation()
                     toggleStatus(row.original)
                   }}
@@ -248,7 +245,6 @@ export const setupColumns = ({
               {!isOwnerTarget && onDisableAllActiveUsers && (
                 <DropdownMenuItem
                   onSelect={e => {
-                    e.preventDefault()
                     e.stopPropagation()
                     onDisableAllActiveUsers(row.original)
                   }}
@@ -260,7 +256,6 @@ export const setupColumns = ({
               {!isOwnerTarget && onActivateAllDisabledUsers && (
                 <DropdownMenuItem
                   onSelect={e => {
-                    e.preventDefault()
                     e.stopPropagation()
                     onActivateAllDisabledUsers(row.original)
                   }}
@@ -273,7 +268,6 @@ export const setupColumns = ({
                 <DropdownMenuItem
                   className="text-destructive"
                   onSelect={e => {
-                    e.preventDefault()
                     e.stopPropagation()
                     onRemoveAllUsers(row.original)
                   }}
@@ -288,7 +282,6 @@ export const setupColumns = ({
                   <DropdownMenuItem
                     className="text-destructive"
                     onSelect={e => {
-                      e.preventDefault()
                       e.stopPropagation()
                       onDelete(row.original)
                     }}

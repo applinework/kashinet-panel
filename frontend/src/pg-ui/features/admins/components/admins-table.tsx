@@ -339,8 +339,7 @@ export default function AdminsTable({ onEdit, onDelete, onToggleStatus, onResetU
   }
 
   const invalidateAdminQueries = useCallback(() => {
-    queryClient.invalidateQueries({ queryKey: ['/api/admins'] })
-    queryClient.invalidateQueries({ queryKey: ['/api/users'] })
+    queryClient.invalidateQueries({ queryKey: ['pg-ui', 'admins'] })
   }, [queryClient])
 
   const handleStatusToggleClick = (admin: AdminDetails) => {

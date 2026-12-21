@@ -9,7 +9,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSepara
 
 import useDirDetection from '@/pg-ui/hooks/use-dir-detection'
 import { cn } from '@/pg-ui/lib/utils';
-import { queryClient } from '@/pg-ui/utils/query-client';
+import { useQueryClient } from '@tanstack/react-query';
 import { getGetRolesQueryKey, getGetRolesSimpleQueryKey, useDeleteRole } from '@/pg-ui/service/api';
 import type { AdminRoleResponse } from '@/pg-ui/service/api';
 
@@ -25,6 +25,7 @@ interface AdminRoleActionsMenuProps {
 export default function AdminRoleActionsMenu({ role, onEdit, onDuplicate, className }: AdminRoleActionsMenuProps) {
   const { t } = useTranslation()
   const dir = useDirDetection()
+  const queryClient = useQueryClient()
   const [isDeleteDialogOpen, setDeleteDialogOpen] = useState(false)
   const deleteRole = useDeleteRole()
   const protectedRole = isProtectedRole(role)
@@ -44,7 +45,12 @@ export default function AdminRoleActionsMenu({ role, onEdit, onDuplicate, classN
         description: t('adminRoles.deleteSuccess', { name: role.name, defaultValue: 'Role «{name}» has been deleted successfully' }),
       })
       setDeleteDialogOpen(false)
-      await Promise.all([queryClient.invalidateQueries({ queryKey: getGetRolesQueryKey() }), queryClient.invalidateQueries({ queryKey: getGetRolesSimpleQueryKey() })])
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['pg-ui', 'roles'] }),
+        queryClient.invalidateQueries({ queryKey: ['pg-ui', 'roles-simple'] }),
+        queryClient.invalidateQueries({ queryKey: getGetRolesQueryKey() }),
+        queryClient.invalidateQueries({ queryKey: getGetRolesSimpleQueryKey() }),
+      ])
     } catch (error: any) {
       toast.error(t('error', { defaultValue: 'Error' }), {
         description: error?.data?.detail || error?.message || t('adminRoles.deleteFailed', { name: role.name, defaultValue: 'Failed to delete role «{name}»' }),
@@ -99,7 +105,7 @@ export default function AdminRoleActionsMenu({ role, onEdit, onDuplicate, classN
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel>{t('cancel')}</AlertDialogCancel>
-            <AlertDialogAction variant="destructive" onClick={handleConfirmDelete}>
+            <AlertDialogAction variant="destructive" onClick={(e) => { e.preventDefault(); void handleConfirmDelete(); }}>
               {t('delete')}
             </AlertDialogAction>
           </AlertDialogFooter>
