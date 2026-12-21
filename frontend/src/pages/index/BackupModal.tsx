@@ -1,5 +1,6 @@
+import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Button, Modal } from 'antd';
+import { Button, Modal, Select } from 'antd';
 import { DownloadOutlined, UploadOutlined } from '@ant-design/icons';
 
 import { HttpUtil, PromiseUtil } from '@/utils';
@@ -20,6 +21,7 @@ interface BackupModalProps {
 export default function BackupModal({ open, basePath: _basePath, onClose, onBusy }: BackupModalProps) {
   const { t } = useTranslation();
   const isPostgres = window.X_UI_DB_TYPE === 'postgres';
+  const [pgMode, setPgMode] = useState<'replace' | 'merge'>('replace');
 
   function exportDb() {
     window.location.href = (window.X_UI_BASE_PATH || '') + 'panel/api/server/getDb';
@@ -63,6 +65,37 @@ export default function BackupModal({ open, basePath: _basePath, onClose, onBusy
       } else {
         onBusy({ busy: false });
       }
+    });
+    fileInput.click();
+  }
+
+  function importPasarGuard() {
+    const fileInput = document.createElement('input');
+    fileInput.type = 'file';
+    fileInput.accept = '.zip,.gz,.tgz,.sql,.db,.sqlite,.sqlite3';
+    fileInput.addEventListener('change', async (e) => {
+      const pgFile = (e.target as HTMLInputElement).files?.[0];
+      if (!pgFile) return;
+
+      const formData = new FormData();
+      formData.append('file', pgFile);
+      formData.append('mode', pgMode);
+      formData.append('migrateSettings', 'true');
+
+      onClose();
+      onBusy({ busy: true, tip: 'Importing PasarGuard backup…' });
+
+      const upload = await HttpUtil.post('/panel/api/server/importPasarGuard', formData, {
+        headers: { 'Content-Type': 'multipart/form-data' },
+      });
+      if (!upload?.success) {
+        onBusy({ busy: false });
+        return;
+      }
+
+      onBusy({ busy: true, tip: `${t('pages.settings.restartPanel')}…` });
+      await PromiseUtil.sleep(5000);
+      window.location.reload();
     });
     fileInput.click();
   }
@@ -121,6 +154,28 @@ export default function BackupModal({ open, basePath: _basePath, onClose, onBusy
               <div className="backup-description">{t('pages.index.migrationDownloadPgDesc')}</div>
             </div>
             <Button type="primary" aria-label={t('pages.index.migrationDownload')} onClick={exportMigration} icon={<DownloadOutlined />} />
+          </div>
+        )}
+
+        {!isPostgres && (
+          <div className="backup-item">
+            <div className="backup-meta">
+              <div className="backup-title">Import PasarGuard Backup (.zip / .sql / .db)</div>
+              <div className="backup-description">
+                Migrate PasarGuard admins, roles, groups &amp; users directly (preserves bcrypt hashes, UUIDs, traffic &amp; on_hold expiry).
+              </div>
+              <Select
+                size="small"
+                value={pgMode}
+                onChange={(v) => setPgMode(v)}
+                style={{ marginTop: 8, width: 220 }}
+                options={[
+                  { value: 'replace', label: 'Clean Replace (add new nodes later)' },
+                  { value: 'merge', label: 'Merge with existing users/admins' },
+                ]}
+              />
+            </div>
+            <Button type="primary" aria-label="Import PasarGuard Backup" onClick={importPasarGuard} icon={<UploadOutlined />} />
           </div>
         )}
 
