@@ -566,7 +566,7 @@ func TestClientQueryOnlineEmails(t *testing.T) {
 	seedPagingClients(t)
 
 	q := newClientQuery(database.GetDB(), time.Now().UnixMilli(), 0, 0)
-	emails, count, err := q.onlineEmails([]string{"alpha@x", "echo@x", "ghost@x", "kilo1@x"})
+	emails, count, err := q.onlineEmails([]string{"alpha@x", "echo@x", "ghost@x", "kilo1@x"}, ClientAccessScope{Mode: ClientAccessAll})
 	if err != nil {
 		t.Fatalf("onlineEmails: %v", err)
 	}
