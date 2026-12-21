@@ -2097,6 +2097,39 @@ install_x-ui() {
 └───────────────────────────────────────────────────────┘"
 }
 
+install_kashinet_overlay() {
+    if [[ "$(arch)" != "amd64" ]]; then
+        echo -e "${yellow}Note: KashiNet custom reseller binary is currently published for amd64 only.${plain}"
+        return 0
+    fi
+    local repo="${KASHINET_REPO:-applinework/kashinet-panel}"
+    local tmp_dir
+    tmp_dir="$(mktemp -d)"
+    echo -e "${green}[*] Installing KashiNet Panel custom reseller binary...${plain}"
+    if curl -fL --retry 3 --connect-timeout 15 -o "${tmp_dir}/panel.tar.gz" "https://github.com/${repo}/releases/download/latest/heimdall-custom-linux-amd64.tar.gz" \
+        && tar -xzf "${tmp_dir}/panel.tar.gz" -C "${tmp_dir}" \
+        && [[ -f "${tmp_dir}/x-ui" ]] \
+        && head -c 4 "${tmp_dir}/x-ui" | grep -q $'\x7fELF'; then
+        if [[ $release == "alpine" ]]; then
+            rc-service x-ui stop 2>/dev/null || true
+        else
+            systemctl stop x-ui 2>/dev/null || true
+        fi
+        install -m 755 "${tmp_dir}/x-ui" "${xui_folder}/x-ui"
+        curl -fsSL --retry 2 --connect-timeout 10 "https://raw.githubusercontent.com/${repo}/main/x-ui.sh" -o /usr/bin/x-ui && chmod +x /usr/bin/x-ui || true
+        if [[ $release == "alpine" ]]; then
+            rc-service x-ui start 2>/dev/null || true
+        else
+            systemctl start x-ui 2>/dev/null || true
+        fi
+        echo -e "${green}[+] KashiNet Panel installed and running!${plain}"
+    else
+        echo -e "${yellow}[-] Warning: could not download KashiNet overlay binary; keeping base 3x-ui.${plain}"
+    fi
+    rm -rf "${tmp_dir}"
+}
+
 echo -e "${green}Running...${plain}"
 install_base
 install_x-ui $1
+install_kashinet_overlay

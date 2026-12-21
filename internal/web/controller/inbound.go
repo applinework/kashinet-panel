@@ -85,17 +85,17 @@ func (a *InboundController) initRouter(g *gin.RouterGroup) {
 	g.GET("/:id/fallbacks", a.getFallbacks)
 	g.GET("/amneziawgKernelReadiness", a.getAmneziaWGKernelReadiness)
 
-	g.POST("/add", a.addInbound)
-	g.POST("/del/:id", a.delInbound)
-	g.POST("/bulkDel", a.bulkDelInbounds)
-	g.POST("/update/:id", a.updateInbound)
-	g.POST("/setEnable/:id", a.setInboundEnable)
-	g.POST("/:id/subSortIndex", a.setInboundSubSortIndex)
-	g.POST("/:id/resetTraffic", a.resetInboundTraffic)
-	g.POST("/:id/delAllClients", a.delAllInboundClients)
-	g.POST("/resetAllTraffics", a.resetAllTraffics)
-	g.POST("/import", a.importInbound)
-	g.POST("/:id/fallbacks", a.setFallbacks)
+	g.POST("/add", requirePanelPermission("inbounds", "create"), a.addInbound)
+	g.POST("/del/:id", requirePanelPermission("inbounds", "delete"), a.delInbound)
+	g.POST("/bulkDel", requirePanelPermission("inbounds", "delete"), a.bulkDelInbounds)
+	g.POST("/update/:id", requirePanelPermission("inbounds", "update"), a.updateInbound)
+	g.POST("/setEnable/:id", requirePanelPermission("inbounds", "update"), a.setInboundEnable)
+	g.POST("/:id/subSortIndex", requirePanelPermission("inbounds", "update"), a.setInboundSubSortIndex)
+	g.POST("/:id/resetTraffic", requirePanelPermission("inbounds", "update"), a.resetInboundTraffic)
+	g.POST("/:id/delAllClients", requirePanelPermission("inbounds", "delete"), a.delAllInboundClients)
+	g.POST("/resetAllTraffics", requirePanelPermission("inbounds", "update"), a.resetAllTraffics)
+	g.POST("/import", requirePanelPermission("inbounds", "create"), a.importInbound)
+	g.POST("/:id/fallbacks", requirePanelPermission("inbounds", "update"), a.setFallbacks)
 	g.POST("/pushClientTraffics", a.pushClientTraffics)
 }
 
@@ -146,6 +146,24 @@ func (a *InboundController) getInboundOptions(c *gin.Context) {
 	if err != nil {
 		jsonMsg(c, I18nWeb(c, "pages.inbounds.toasts.obtain"), err)
 		return
+	}
+	scope := a.clientService.ClientAccessScopeForAdmin(user, "view")
+	if scope.Mode == service.ClientAccessNone {
+		jsonObj(c, []service.InboundOption{}, nil)
+		return
+	}
+	if scope.RestrictInbounds && !scope.AllowAllInbounds {
+		allowed := make(map[int]struct{}, len(scope.AllowedInboundIDs))
+		for _, id := range scope.AllowedInboundIDs {
+			allowed[id] = struct{}{}
+		}
+		filtered := make([]service.InboundOption, 0, len(options))
+		for _, opt := range options {
+			if _, ok := allowed[opt.Id]; ok {
+				filtered = append(filtered, opt)
+			}
+		}
+		options = filtered
 	}
 	jsonObj(c, options, nil)
 }

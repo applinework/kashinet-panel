@@ -56,7 +56,7 @@ fi
 echo "[*] Downloading KashiNet Node binary from GitHub Releases (${REPO})..."
 mkdir -p /usr/local/x-ui/bin /etc/x-ui
 curl -fL --retry 3 --connect-timeout 15 \
-  "https://github.com/${REPO}/releases/latest/download/heimdall-custom-linux-amd64.tar.gz" \
+  "https://github.com/${REPO}/releases/download/latest/heimdall-custom-linux-amd64.tar.gz" \
   -o "${TMP_DIR}/panel.tar.gz"
 tar -xzf "${TMP_DIR}/panel.tar.gz" -C "${TMP_DIR}"
 install -m 755 "${TMP_DIR}/x-ui" /usr/local/x-ui/x-ui
