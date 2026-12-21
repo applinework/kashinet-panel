@@ -281,7 +281,7 @@ func (a *ClientController) create(c *gin.Context) {
 		jsonMsg(c, I18nWeb(c, "somethingWentWrong"), err)
 		return
 	}
-	needRestart, err := a.clientService.CreateForAdmin(a.loginUser(c), &a.inboundService, &payload)
+	needRestart, err := a.clientService.CreateForAdmin(&a.inboundService, &payload, a.loginUser(c))
 	// Flagged before the error check: a partly-applied create leaves clients
 	// committed on the inbounds that succeeded, and those still need the restart.
 	if needRestart {
