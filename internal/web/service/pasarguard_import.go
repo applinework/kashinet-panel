@@ -14,6 +14,7 @@ import (
 	"mime/multipart"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -26,19 +27,28 @@ import (
 	"gorm.io/gorm"
 )
 
+// PasarGuardAdminSummary reports each migrated admin's role and assigned user count.
+type PasarGuardAdminSummary struct {
+	Username  string `json:"username"`
+	Role      string `json:"role"`
+	IsOwner   bool   `json:"isOwner"`
+	UserCount int    `json:"userCount"`
+}
+
 // PasarGuardImportReport summarizes a completed PasarGuard migration into Kashinet Panel.
 type PasarGuardImportReport struct {
-	SourceType       string `json:"sourceType"`
-	Mode             string `json:"mode"`
-	RolesMatched     int    `json:"rolesMatched"`
-	RolesInserted    int    `json:"rolesInserted"`
-	AdminsInserted   int    `json:"adminsInserted"`
-	AdminsSkipped    int    `json:"adminsSkipped"`
-	GroupsInserted   int    `json:"groupsInserted"`
-	UsersInserted    int    `json:"usersInserted"`
-	UsersSkipped     int    `json:"usersSkipped"`
-	OnHoldCount      int    `json:"onHoldCount"`
-	SettingsMigrated int    `json:"settingsMigrated"`
+	SourceType       string                   `json:"sourceType"`
+	Mode             string                   `json:"mode"`
+	RolesMatched     int                      `json:"rolesMatched"`
+	RolesInserted    int                      `json:"rolesInserted"`
+	AdminsInserted   int                      `json:"adminsInserted"`
+	AdminsSkipped    int                      `json:"adminsSkipped"`
+	GroupsInserted   int                      `json:"groupsInserted"`
+	UsersInserted    int                      `json:"usersInserted"`
+	UsersSkipped     int                      `json:"usersSkipped"`
+	OnHoldCount      int                      `json:"onHoldCount"`
+	SettingsMigrated int                      `json:"settingsMigrated"`
+	Admins           []PasarGuardAdminSummary `json:"admins,omitempty"`
 }
 
 type pgDataset struct {
@@ -561,23 +571,33 @@ func (s *ServerService) ImportPasarGuardBackup(file multipart.File, filename str
 
 		// 1. Roles
 		type roleRow struct {
-			ID        int    `gorm:"column:id"`
-			Slug      string `gorm:"column:slug"`
-			OwnerRole bool   `gorm:"column:owner_role"`
+			ID          int    `gorm:"column:id"`
+			Slug        string `gorm:"column:slug"`
+			OwnerRole   bool   `gorm:"column:owner_role"`
+			Permissions string `gorm:"column:permissions"`
 		}
 		var existingRoles []roleRow
-		if err := tx.Table("admin_roles").Select("id, slug, owner_role").Find(&existingRoles).Error; err != nil {
+		if err := tx.Table("admin_roles").Select("id, slug, owner_role, permissions").Find(&existingRoles).Error; err != nil {
 			return err
 		}
 		roleBySlug := make(map[string]int, len(existingRoles))
 		fallbackRoleID := 1
+		ownerRoleID := 1
+		operatorPerms := ""
 		for _, r := range existingRoles {
-			roleBySlug[strings.ToLower(r.Slug)] = r.ID
-			if r.OwnerRole || strings.ToLower(r.Slug) == "owner" {
+			slugLower := strings.ToLower(r.Slug)
+			roleBySlug[slugLower] = r.ID
+			if r.OwnerRole || slugLower == "owner" {
 				fallbackRoleID = r.ID
+				ownerRoleID = r.ID
+			}
+			if slugLower == "operator" {
+				operatorPerms = r.Permissions
 			}
 		}
 		roleIDMap := make(map[int64]int, len(ds.Roles))
+		sourceRoleIsOwner := make(map[int64]bool, len(ds.Roles))
+		sourceRoleSlug := make(map[int64]string, len(ds.Roles))
 		nowMs := time.Now().UnixMilli()
 
 		for _, r := range ds.Roles {
@@ -587,19 +607,33 @@ func (s *ServerService) ImportPasarGuardBackup(file multipart.File, filename str
 				name = fmt.Sprintf("role-%d", srcID)
 			}
 			slug := pgSlugifyRole(name)
+			isOwner := pgBool(r, "is_owner") || slug == "owner"
+			sourceRoleIsOwner[srcID] = isOwner
+			sourceRoleSlug[srcID] = slug
+
+			// Map any PasarGuard owner role (even if custom-named) directly to Kashinet's built-in owner role.
+			if isOwner {
+				roleIDMap[srcID] = ownerRoleID
+				sourceRoleSlug[srcID] = "owner"
+				report.RolesMatched++
+				continue
+			}
 			if existingID, ok := roleBySlug[slug]; ok {
 				roleIDMap[srcID] = existingID
 				report.RolesMatched++
 				continue
 			}
-			isOwner := pgBool(r, "is_owner") || slug == "owner"
+			perms := strings.TrimSpace(pgStr(r, "permissions"))
+			if perms == "" || perms == "{}" {
+				perms = operatorPerms
+			}
 			createdAt := pgTimeMs(r["created_at"], nowMs)
 			row := map[string]any{
 				"name":        name,
 				"slug":        slug,
 				"built_in":    false,
-				"owner_role":  isOwner,
-				"permissions": pgStr(r, "permissions"),
+				"owner_role":  false,
+				"permissions": perms,
 				"limits":      pgStr(r, "limits"),
 				"features":    pgStr(r, "features"),
 				"access":      pgStr(r, "access"),
@@ -618,6 +652,19 @@ func (s *ServerService) ImportPasarGuardBackup(file multipart.File, filename str
 		}
 
 		// 2. Admins (public.admins -> users)
+		// Sort owner admins FIRST (then by original id ASC) so that the owner
+		// is always inserted as the first row (UpdateFirstUser resets the first user).
+		sortedAdmins := make([]map[string]any, len(ds.Admins))
+		copy(sortedAdmins, ds.Admins)
+		sort.SliceStable(sortedAdmins, func(i, j int) bool {
+			oi := sourceRoleIsOwner[pgInt64(sortedAdmins[i], "role_id")]
+			oj := sourceRoleIsOwner[pgInt64(sortedAdmins[j], "role_id")]
+			if oi != oj {
+				return oi
+			}
+			return pgInt64(sortedAdmins[i], "id") < pgInt64(sortedAdmins[j], "id")
+		})
+
 		type adminRow struct {
 			ID       int    `gorm:"column:id"`
 			Username string `gorm:"column:username"`
@@ -632,20 +679,33 @@ func (s *ServerService) ImportPasarGuardBackup(file multipart.File, filename str
 				fallbackAdminID = a.ID
 			}
 		}
-		adminIDMap := make(map[int64]int, len(ds.Admins))
+		adminIDMap := make(map[int64]int, len(sortedAdmins))
+		adminSummaryMap := make(map[int]*PasarGuardAdminSummary, len(sortedAdmins))
+		ownerAdminID := 0
 
-		for _, a := range ds.Admins {
+		for _, a := range sortedAdmins {
 			srcID := pgInt64(a, "id")
+			srcRoleID := pgInt64(a, "role_id")
 			username := strings.TrimSpace(pgStr(a, "username"))
 			if username == "" {
 				continue
 			}
+			isOwner := sourceRoleIsOwner[srcRoleID]
+			rSlug := sourceRoleSlug[srcRoleID]
+			if rSlug == "" {
+				rSlug = "operator"
+			}
 			if existingID, ok := adminByName[username]; ok {
 				adminIDMap[srcID] = existingID
+				adminSummaryMap[existingID] = &PasarGuardAdminSummary{
+					Username: username,
+					Role:     rSlug,
+					IsOwner:  isOwner,
+				}
 				report.AdminsSkipped++
 				continue
 			}
-			roleID := roleIDMap[pgInt64(a, "role_id")]
+			roleID := roleIDMap[srcRoleID]
 			if roleID == 0 {
 				roleID = fallbackRoleID
 			}
@@ -682,7 +742,15 @@ func (s *ServerService) ImportPasarGuardBackup(file multipart.File, filename str
 			if err := tx.Table("users").Select("id, username").Where("username = ?", username).First(&created).Error; err == nil {
 				adminIDMap[srcID] = created.ID
 				adminByName[username] = created.ID
-				if report.AdminsInserted == 0 && mode == "replace" {
+				adminSummaryMap[created.ID] = &PasarGuardAdminSummary{
+					Username: username,
+					Role:     rSlug,
+					IsOwner:  isOwner,
+				}
+				if isOwner && ownerAdminID == 0 {
+					ownerAdminID = created.ID
+					fallbackAdminID = created.ID
+				} else if report.AdminsInserted == 0 && mode == "replace" {
 					fallbackAdminID = created.ID
 				}
 			}
@@ -857,8 +925,24 @@ func (s *ServerService) ImportPasarGuardBackup(file multipart.File, filename str
 				Reset:      resetDays,
 				LastOnline: lastOnline,
 			})
+			if summary, ok := adminSummaryMap[ownerID]; ok {
+				summary.UserCount++
+			}
 			emailSet[email] = true
 			report.UsersInserted++
+		}
+
+		for _, s := range adminSummaryMap {
+			report.Admins = append(report.Admins, *s)
+		}
+		sort.SliceStable(report.Admins, func(i, j int) bool {
+			if report.Admins[i].IsOwner != report.Admins[j].IsOwner {
+				return report.Admins[i].IsOwner
+			}
+			return report.Admins[i].UserCount > report.Admins[j].UserCount
+		})
+		for _, s := range report.Admins {
+			logger.Infof("[PasarGuardImport] admin=%s role=%s owner=%v users=%d", s.Username, s.Role, s.IsOwner, s.UserCount)
 		}
 
 		if len(clientBatch) > 0 {
