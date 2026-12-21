@@ -218,8 +218,10 @@ func permissionSectionKeys(section string) []string {
 
 func permissionKeys(permission string) []string {
 	switch permission {
-	case "view":
+	case "view", "read":
 		return []string{"view", "read"}
+	case "update", "edit":
+		return []string{"update", "edit"}
 	case "viewSimple":
 		return []string{"viewSimple", "read_simple"}
 	case "viewGeneral":

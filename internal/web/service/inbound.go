@@ -199,9 +199,75 @@ func (s *InboundService) GetInbounds(userId int) ([]*model.Inbound, error) {
 	return inbounds, nil
 }
 
+func roleInboundPermissionValueAllowed(v any) bool {
+	switch t := v.(type) {
+	case bool:
+		return t
+	case string:
+		switch strings.ToLower(strings.TrimSpace(t)) {
+		case "true", "yes", "1", "own", "all":
+			return true
+		}
+	case map[string]any:
+		return roleInboundPermissionValueAllowed(t["scope"])
+	case float64:
+		return t != 0
+	case int:
+		return t != 0
+	}
+	return false
+}
+
+func roleJSONAllowsAny(role *model.AdminRole, section string, keys ...string) bool {
+	if role == nil || strings.TrimSpace(role.PermissionsJSON) == "" {
+		return false
+	}
+	var root map[string]any
+	if err := json.Unmarshal([]byte(role.PermissionsJSON), &root); err != nil {
+		return false
+	}
+	sectionMap, ok := root[section].(map[string]any)
+	if !ok {
+		return false
+	}
+	for _, key := range keys {
+		if roleInboundPermissionValueAllowed(sectionMap[key]) {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *InboundService) scopedInboundQuery(query *gorm.DB, userId int, userIDCol string) *gorm.DB {
+	if userId <= 0 {
+		return query
+	}
+	db := database.GetDB()
+	if db == nil {
+		return query.Where(userIDCol+" = ?", userId)
+	}
+	var user model.User
+	if err := db.Where("id = ?", userId).First(&user).Error; err != nil {
+		return query.Where(userIDCol+" = ?", userId)
+	}
+	if user.Status != "" && user.Status != model.AdminStatusActive {
+		return query.Where(userIDCol+" = ?", userId)
+	}
+	var role model.AdminRole
+	if err := db.Where("id = ?", user.RoleId).First(&role).Error; err != nil {
+		return query.Where(userIDCol+" = ?", userId)
+	}
+	if role.OwnerRole ||
+		roleJSONAllowsAny(&role, "inbounds", "view", "read", "viewSimple", "read_simple") ||
+		roleJSONAllowsAny(&role, "users", "view", "read", "viewSimpleList", "create", "update", "edit") {
+		return query
+	}
+	return query.Where(userIDCol+" = ?", userId)
+}
+
 func (s *InboundService) getInboundsFromDB(db *gorm.DB, userId int) ([]*model.Inbound, error) {
 	var inbounds []*model.Inbound
-	err := db.Model(model.Inbound{}).Where("user_id = ?", userId).Order("id ASC").Find(&inbounds).Error
+	err := s.scopedInboundQuery(db.Model(model.Inbound{}), userId, "user_id").Order("id ASC").Find(&inbounds).Error
 	if err == nil {
 		err = attachClientStats(db, inbounds)
 	}
@@ -246,7 +312,7 @@ func (s *InboundService) annotateLocalOriginGuid(inbounds []*model.Inbound) {
 func (s *InboundService) GetInboundsSlim(userId int) ([]*model.Inbound, error) {
 	db := database.GetDB()
 	var inbounds []*model.Inbound
-	err := db.Model(model.Inbound{}).Where("user_id = ?", userId).Order("id ASC").Find(&inbounds).Error
+	err := s.scopedInboundQuery(db.Model(model.Inbound{}), userId, "user_id").Order("id ASC").Find(&inbounds).Error
 	if err == nil {
 		err = attachClientStats(db, inbounds)
 	}
@@ -396,10 +462,13 @@ func (s *InboundService) GetInboundOptions(userId int) ([]InboundOption, error) 
 		NodeAddress       string `gorm:"column:node_address"`
 		DisableFlow       bool   `gorm:"column:disable_flow"`
 	}
-	err := db.Table("inbounds").
-		Select("inbounds.id, inbounds.remark, inbounds.tag, inbounds.protocol, inbounds.port, inbounds.enable, inbounds.stream_settings, inbounds.settings, inbounds.listen, inbounds.share_addr, inbounds.share_addr_strategy, inbounds.node_id, COALESCE(nodes.address, '') AS node_address, inbounds.disable_flow").
-		Joins("LEFT JOIN nodes ON nodes.id = inbounds.node_id").
-		Where("inbounds.user_id = ?", userId).
+	err := s.scopedInboundQuery(
+		db.Table("inbounds").
+			Select("inbounds.id, inbounds.remark, inbounds.tag, inbounds.protocol, inbounds.port, inbounds.enable, inbounds.stream_settings, inbounds.settings, inbounds.listen, inbounds.share_addr, inbounds.share_addr_strategy, inbounds.node_id, COALESCE(nodes.address, '') AS node_address, inbounds.disable_flow").
+			Joins("LEFT JOIN nodes ON nodes.id = inbounds.node_id"),
+		userId,
+		"inbounds.user_id",
+	).
 		Order("inbounds.id ASC").
 		Scan(&rows).Error
 	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {

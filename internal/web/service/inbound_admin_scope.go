@@ -17,7 +17,7 @@ func (s *ClientService) FilterInboundsClientsForAdmin(user *model.User, inbounds
 	if len(inbounds) == 0 || user == nil {
 		return inbounds
 	}
-	scope := s.ClientAccessScopeForAdmin(user, "read")
+	scope := s.ClientAccessScopeForAdmin(user, "view")
 	if scope.Mode == ClientAccessAll && !scope.RestrictGroups && !scope.RestrictInbounds {
 		return inbounds
 	}
@@ -51,7 +51,7 @@ func (s *ClientService) FilterInboundClientsForAdmin(user *model.User, inbound *
 	if inbound == nil || user == nil {
 		return inbound
 	}
-	scope := s.ClientAccessScopeForAdmin(user, "read")
+	scope := s.ClientAccessScopeForAdmin(user, "view")
 	if scope.Mode == ClientAccessAll && !scope.RestrictGroups && !scope.RestrictInbounds {
 		return inbound
 	}

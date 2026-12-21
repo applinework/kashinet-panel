@@ -51,6 +51,25 @@ func (s *InboundService) GetAllInboundLinks(host string, userId int) ([]string, 
 	return provider.LinksForInbounds(host, inbounds), nil
 }
 
+func (s *InboundService) GetAllInboundLinksForUser(host string, user *model.User) ([]string, error) {
+	provider := subLinkProvider()
+	if provider == nil {
+		return nil, common.NewError("sub link provider not registered")
+	}
+	userId := 0
+	if user != nil {
+		userId = user.Id
+	}
+	inbounds, err := s.GetInbounds(userId)
+	if err != nil {
+		return nil, err
+	}
+	if user != nil {
+		inbounds = s.clientService.FilterInboundsClientsForAdmin(user, inbounds)
+	}
+	return provider.LinksForInbounds(host, inbounds), nil
+}
+
 func (s *InboundService) GetAllClientLinks(host string, email string) ([]string, error) {
 	if email == "" {
 		return nil, common.NewError("client email is required")

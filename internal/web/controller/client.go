@@ -312,7 +312,7 @@ func (a *ClientController) update(c *gin.Context) {
 	if !ok {
 		return
 	}
-	if _, err := a.clientService.RequireClientForScopeByEmail(a.clientScope(c, "edit"), email); err != nil {
+	if _, err := a.clientService.RequireClientForScopeByEmail(a.clientScope(c, "update"), email); err != nil {
 		jsonMsg(c, I18nWeb(c, "somethingWentWrong"), err)
 		return
 	}
@@ -378,7 +378,7 @@ type externalLinksBody struct {
 
 func (a *ClientController) attach(c *gin.Context) {
 	email := c.Param("email")
-	if _, err := a.clientService.RequireClientForScopeByEmail(a.clientScope(c, "edit"), email); err != nil {
+	if _, err := a.clientService.RequireClientForScopeByEmail(a.clientScope(c, "update"), email); err != nil {
 		jsonMsg(c, I18nWeb(c, "somethingWentWrong"), err)
 		return
 	}
@@ -405,7 +405,7 @@ func (a *ClientController) attach(c *gin.Context) {
 
 func (a *ClientController) setExternalLinks(c *gin.Context) {
 	email := c.Param("email")
-	if _, err := a.clientService.RequireClientForScopeByEmail(a.clientScope(c, "edit"), email); err != nil {
+	if _, err := a.clientService.RequireClientForScopeByEmail(a.clientScope(c, "update"), email); err != nil {
 		jsonMsg(c, I18nWeb(c, "somethingWentWrong"), err)
 		return
 	}
@@ -423,7 +423,7 @@ func (a *ClientController) setExternalLinks(c *gin.Context) {
 }
 
 func (a *ClientController) resetAllTraffics(c *gin.Context) {
-	if a.clientScope(c, "edit").Mode != service.ClientAccessAll {
+	if a.clientScope(c, "update").Mode != service.ClientAccessAll {
 		pureJsonMsg(c, http.StatusForbidden, false, "owner permission required")
 		return
 	}
@@ -455,7 +455,7 @@ func (a *ClientController) bulkAdjust(c *gin.Context) {
 		jsonMsg(c, I18nWeb(c, "somethingWentWrong"), err)
 		return
 	}
-	req.Emails = a.clientService.FilterClientEmailsForScope(a.clientScope(c, "edit"), req.Emails)
+	req.Emails = a.clientService.FilterClientEmailsForScope(a.clientScope(c, "update"), req.Emails)
 	var result service.BulkAdjustResult
 	var needRestart bool
 	var err error
@@ -504,7 +504,7 @@ func (a *ClientController) bulkAttach(c *gin.Context) {
 		a.beginBulkAttach(c, req.InboundIds, *req.Selection)
 		return
 	}
-	req.Emails = a.clientService.FilterClientEmailsForScope(a.clientScope(c, "edit"), req.Emails)
+	req.Emails = a.clientService.FilterClientEmailsForScope(a.clientScope(c, "update"), req.Emails)
 	result, needRestart, err := a.clientService.BulkAttach(&a.inboundService, req.Emails, req.InboundIds)
 	if err != nil {
 		jsonMsg(c, I18nWeb(c, "somethingWentWrong"), err)
@@ -528,7 +528,7 @@ func (a *ClientController) bulkDetach(c *gin.Context) {
 		jsonMsg(c, I18nWeb(c, "somethingWentWrong"), err)
 		return
 	}
-	req.Emails = a.clientService.FilterClientEmailsForScope(a.clientScope(c, "edit"), req.Emails)
+	req.Emails = a.clientService.FilterClientEmailsForScope(a.clientScope(c, "update"), req.Emails)
 	result, needRestart, err := a.clientService.BulkDetach(&a.inboundService, req.Emails, req.InboundIds)
 	if err != nil {
 		jsonMsg(c, I18nWeb(c, "somethingWentWrong"), err)
@@ -578,7 +578,7 @@ func (a *ClientController) bulkSetEnable(c *gin.Context, enable bool) {
 		jsonMsg(c, I18nWeb(c, "somethingWentWrong"), err)
 		return
 	}
-	req.Emails = a.clientService.FilterClientEmailsForScope(a.clientScope(c, "edit"), req.Emails)
+	req.Emails = a.clientService.FilterClientEmailsForScope(a.clientScope(c, "update"), req.Emails)
 	result, needRestart, err := a.clientService.BulkSetEnable(&a.inboundService, req.Emails, enable)
 	if err != nil {
 		jsonMsg(c, I18nWeb(c, "somethingWentWrong"), err)
@@ -753,7 +753,7 @@ func (a *ClientController) clientIpsByGuid(c *gin.Context) {
 
 func (a *ClientController) clearIps(c *gin.Context) {
 	email := c.Param("email")
-	if _, err := a.clientService.RequireClientForScopeByEmail(a.clientScope(c, "edit"), email); err != nil {
+	if _, err := a.clientService.RequireClientForScopeByEmail(a.clientScope(c, "update"), email); err != nil {
 		jsonMsg(c, I18nWeb(c, "somethingWentWrong"), err)
 		return
 	}
@@ -774,7 +774,7 @@ func (a *ClientController) getHwids(c *gin.Context) {
 }
 
 func (a *ClientController) clearHwids(c *gin.Context) {
-	if _, err := a.clientService.RequireClientForScopeByEmail(a.clientScope(c, "edit"), c.Param("email")); err != nil {
+	if _, err := a.clientService.RequireClientForScopeByEmail(a.clientScope(c, "update"), c.Param("email")); err != nil {
 		jsonMsg(c, I18nWeb(c, "somethingWentWrong"), err)
 		return
 	}
@@ -786,6 +786,10 @@ func (a *ClientController) clearHwids(c *gin.Context) {
 }
 
 func (a *ClientController) deleteHwid(c *gin.Context) {
+	if _, err := a.clientService.RequireClientForScopeByEmail(a.clientScope(c, "update"), c.Param("email")); err != nil {
+		jsonMsg(c, I18nWeb(c, "somethingWentWrong"), err)
+		return
+	}
 	id, err := strconv.Atoi(c.Param("id"))
 	if err != nil {
 		jsonMsg(c, I18nWeb(c, "somethingWentWrong"), err)
@@ -811,7 +815,7 @@ func (a *ClientController) setHwidBlocked(c *gin.Context) {
 		jsonMsg(c, I18nWeb(c, "somethingWentWrong"), err)
 		return
 	}
-	if _, err := a.clientService.RequireClientForScopeByEmail(a.clientScope(c, "edit"), c.Param("email")); err != nil {
+	if _, err := a.clientService.RequireClientForScopeByEmail(a.clientScope(c, "update"), c.Param("email")); err != nil {
 		jsonMsg(c, I18nWeb(c, "somethingWentWrong"), err)
 		return
 	}
@@ -910,7 +914,7 @@ func (a *ClientController) generateHappLink(c *gin.Context) {
 
 func (a *ClientController) detach(c *gin.Context) {
 	email := c.Param("email")
-	if _, err := a.clientService.RequireClientForScopeByEmail(a.clientScope(c, "edit"), email); err != nil {
+	if _, err := a.clientService.RequireClientForScopeByEmail(a.clientScope(c, "update"), email); err != nil {
 		jsonMsg(c, I18nWeb(c, "somethingWentWrong"), err)
 		return
 	}

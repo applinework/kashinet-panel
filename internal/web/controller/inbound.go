@@ -3,6 +3,8 @@ package controller
 import (
 	"encoding/json"
 	"net"
+	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -129,7 +131,7 @@ func (a *InboundController) getInboundsSlim(c *gin.Context) {
 // remark template (name-only display part) is applied consistently.
 func (a *InboundController) getAllInboundLinks(c *gin.Context) {
 	user := session.GetLoginUser(c)
-	links, err := a.inboundService.GetAllInboundLinks(resolveHost(c), user.Id)
+	links, err := a.inboundService.GetAllInboundLinksForUser(resolveHost(c), user)
 	if err != nil {
 		jsonMsg(c, I18nWeb(c, "pages.inbounds.toasts.obtain"), err)
 		return
@@ -148,7 +150,7 @@ func (a *InboundController) getInboundOptions(c *gin.Context) {
 		return
 	}
 	scope := a.clientService.ClientAccessScopeForAdmin(user, "view")
-	if scope.Mode == service.ClientAccessNone {
+	if scope.Mode == service.ClientAccessNone && !a.clientService.CanCreateClientForAdmin(user) {
 		jsonObj(c, []service.InboundOption{}, nil)
 		return
 	}
@@ -187,7 +189,12 @@ func (a *InboundController) getInbound(c *gin.Context) {
 		return
 	}
 	user := session.GetLoginUser(c)
-	a.clientService.FilterInboundClientsForAdmin(user, inbound)
+	scope := a.clientService.ClientAccessScopeForAdmin(user, "view")
+	if scope.RestrictInbounds && !scope.AllowAllInbounds && !slices.Contains(scope.AllowedInboundIDs, inbound.Id) {
+		pureJsonMsg(c, http.StatusForbidden, false, "inbound access denied")
+		return
+	}
+	inbound = a.clientService.FilterInboundClientsForAdmin(user, inbound)
 	jsonObj(c, inbound, nil)
 }
 

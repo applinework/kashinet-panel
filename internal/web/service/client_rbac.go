@@ -122,7 +122,7 @@ func applyClientGroupAccessScope(db *gorm.DB, scope ClientAccessScope) *gorm.DB 
 	if len(scope.AllowedGroups) == 0 {
 		return db.Where("1 = 0")
 	}
-	return db.Where("LOWER(group_name) IN ?", scope.AllowedGroups)
+	return db.Where("LOWER(TRIM(COALESCE(group_name, ''))) IN ?", scope.AllowedGroups)
 }
 
 func clientInboundsAllowed(scope ClientAccessScope, inboundIds []int) bool {
@@ -215,8 +215,10 @@ func roleUserPermissionValue(role *model.AdminRole, key string) any {
 
 func roleUserPermissionKeys(key string) []string {
 	switch key {
-	case "view":
+	case "view", "read":
 		return []string{"view", "read"}
+	case "update", "edit":
+		return []string{"update", "edit"}
 	case "viewSimpleList":
 		return []string{"viewSimpleList", "viewSimple", "read_simple"}
 	case "resetUsage":
