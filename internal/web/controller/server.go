@@ -437,9 +437,10 @@ func (a *ServerController) importPasarGuard(c *gin.Context) {
 
 	mode := c.DefaultPostForm("mode", "replace")
 	migrateSettings := c.DefaultPostForm("migrateSettings", "true") != "false"
-	logger.Infof("[PasarGuardImport] file=%s size=%d mode=%s migrateSettings=%v", header.Filename, header.Size, mode, migrateSettings)
+	importInbounds := c.DefaultPostForm("importInbounds", "true") != "false"
+	logger.Infof("[PasarGuardImport] file=%s size=%d mode=%s migrateSettings=%v importInbounds=%v", header.Filename, header.Size, mode, migrateSettings, importInbounds)
 
-	report, err := a.serverService.ImportPasarGuardBackup(file, header.Filename, mode, migrateSettings)
+	report, err := a.serverService.ImportPasarGuardBackup(file, header.Filename, mode, migrateSettings, importInbounds)
 	if err != nil {
 		logger.Errorf("[PasarGuardImport] failed: %v", err)
 		jsonMsg(c, I18nWeb(c, "pages.index.importDatabaseError"), err)

@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Button, Modal, Select } from 'antd';
+import { Button, Checkbox, Modal, Select } from 'antd';
 import { DownloadOutlined, UploadOutlined } from '@ant-design/icons';
 
 import { HttpUtil, PromiseUtil } from '@/utils';
@@ -22,6 +22,7 @@ export default function BackupModal({ open, basePath: _basePath, onClose, onBusy
   const { t } = useTranslation();
   const isPostgres = window.X_UI_DB_TYPE === 'postgres';
   const [pgMode, setPgMode] = useState<'replace' | 'merge'>('replace');
+  const [pgImportInbounds, setPgImportInbounds] = useState<boolean>(true);
   const [pgLog, setPgLog] = useState<string>('');
 
   function exportDb() {
@@ -82,6 +83,7 @@ export default function BackupModal({ open, basePath: _basePath, onClose, onBusy
       formData.append('file', pgFile);
       formData.append('mode', pgMode);
       formData.append('migrateSettings', 'true');
+      formData.append('importInbounds', String(pgImportInbounds));
 
       const sizeMb = (pgFile.size / (1024 * 1024)).toFixed(2);
       setPgLog(`Selected: ${pgFile.name} (${sizeMb} MB), mode=${pgMode}\nUploading to /panel/api/server/importPasarGuard...`);
@@ -187,6 +189,11 @@ export default function BackupModal({ open, basePath: _basePath, onClose, onBusy
                   { value: 'merge', label: 'Merge with existing users/admins' },
                 ]}
               />
+              <div style={{ marginTop: 8 }}>
+                <Checkbox checked={pgImportInbounds} onChange={(e) => setPgImportInbounds(e.target.checked)}>
+                  Import Inbounds &amp; Hosts (per-admin &amp; per-user separation)
+                </Checkbox>
+              </div>
             </div>
             <Button type="primary" aria-label="Import PasarGuard Backup" onClick={importPasarGuard} icon={<UploadOutlined />} />
           </div>

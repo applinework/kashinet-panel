@@ -43,8 +43,11 @@ type PasarGuardImportReport struct {
 	RolesInserted    int                      `json:"rolesInserted"`
 	AdminsInserted   int                      `json:"adminsInserted"`
 	AdminsSkipped    int                      `json:"adminsSkipped"`
-	GroupsInserted   int                      `json:"groupsInserted"`
-	UsersInserted    int                      `json:"usersInserted"`
+	GroupsInserted       int                      `json:"groupsInserted"`
+	InboundsInserted     int                      `json:"inboundsInserted"`
+	HostsInserted        int                      `json:"hostsInserted"`
+	ClientInboundsLinked int                      `json:"clientInboundsLinked"`
+	UsersInserted        int                      `json:"usersInserted"`
 	UsersSkipped     int                      `json:"usersSkipped"`
 	OnHoldCount      int                      `json:"onHoldCount"`
 	SettingsMigrated int                      `json:"settingsMigrated"`
@@ -52,22 +55,30 @@ type PasarGuardImportReport struct {
 }
 
 type pgDataset struct {
-	SourceType string
-	Roles      []map[string]any
-	Admins     []map[string]any
-	Groups     []map[string]any
-	Users      []map[string]any
-	UserGroups []map[string]any
-	Settings   []map[string]any
+	SourceType    string
+	Roles         []map[string]any
+	Admins        []map[string]any
+	Groups        []map[string]any
+	CoreConfigs   []map[string]any
+	Inbounds      []map[string]any
+	InboundGroups []map[string]any
+	Hosts         []map[string]any
+	Users         []map[string]any
+	UserGroups    []map[string]any
+	Settings      []map[string]any
 }
 
 var pgWantedTables = map[string]bool{
-	"public.admin_roles":              true,
-	"public.admins":                   true,
-	"public.groups":                   true,
-	"public.users":                    true,
-	"public.users_groups_association": true,
-	"public.settings":                 true,
+	"public.admin_roles":                 true,
+	"public.admins":                      true,
+	"public.groups":                      true,
+	"public.core_configs":                true,
+	"public.inbounds":                    true,
+	"public.inbounds_groups_association": true,
+	"public.hosts":                       true,
+	"public.users":                       true,
+	"public.users_groups_association":    true,
+	"public.settings":                    true,
 }
 
 func pgDecodeCopyValue(raw string) any {
@@ -188,6 +199,14 @@ func parsePasarGuardPgDump(filePath string) (*pgDataset, error) {
 			ds.Admins = append(ds.Admins, row)
 		case "groups":
 			ds.Groups = append(ds.Groups, row)
+		case "core_configs":
+			ds.CoreConfigs = append(ds.CoreConfigs, row)
+		case "inbounds":
+			ds.Inbounds = append(ds.Inbounds, row)
+		case "inbounds_groups_association":
+			ds.InboundGroups = append(ds.InboundGroups, row)
+		case "hosts":
+			ds.Hosts = append(ds.Hosts, row)
 		case "users":
 			ds.Users = append(ds.Users, row)
 		case "users_groups_association":
@@ -225,6 +244,10 @@ func parsePasarGuardSQLite(filePath string) (*pgDataset, error) {
 	load("admin_roles", &ds.Roles)
 	load("admins", &ds.Admins)
 	load("groups", &ds.Groups)
+	load("core_configs", &ds.CoreConfigs)
+	load("inbounds", &ds.Inbounds)
+	load("inbounds_groups_association", &ds.InboundGroups)
+	load("hosts", &ds.Hosts)
 	load("users", &ds.Users)
 	load("users_groups_association", &ds.UserGroups)
 	load("settings", &ds.Settings)
@@ -496,9 +519,9 @@ func computePasarGuardExpiryMs(pgUser map[string]any) int64 {
 	return 0
 }
 
-// ImportPasarGuardBackup migrates PasarGuard admins, roles, groups, and users
+// ImportPasarGuardBackup migrates PasarGuard admins, roles, groups, inbounds, hosts, and users
 // directly into Kashinet Panel's active database inside a single transaction.
-func (s *ServerService) ImportPasarGuardBackup(file multipart.File, filename string, mode string, migrateSettings bool) (*PasarGuardImportReport, error) {
+func (s *ServerService) ImportPasarGuardBackup(file multipart.File, filename string, mode string, migrateSettings bool, importInbounds bool) (*PasarGuardImportReport, error) {
 	if mode == "" {
 		mode = "replace"
 	}
@@ -791,15 +814,250 @@ func (s *ServerService) ImportPasarGuardBackup(file multipart.File, filename str
 		}
 
 		userGroupMap := make(map[int64]string, len(ds.UserGroups))
+		userAllGroups := make(map[int64][]int64, len(ds.UserGroups))
 		for _, ug := range ds.UserGroups {
 			uid := pgInt64(ug, "user_id")
 			gid := pgInt64(ug, "groups_id")
 			if gid == 0 {
 				gid = pgInt64(ug, "group_id")
 			}
+			if gid > 0 {
+				userAllGroups[uid] = append(userAllGroups[uid], gid)
+			}
 			if _, exists := userGroupMap[uid]; !exists {
 				if name, ok := groupNameByID[gid]; ok {
 					userGroupMap[uid] = name
+				}
+			}
+		}
+
+		// 3.5. Optional Inbounds & Hosts + Per-Admin Inbound Access Mapping
+		inboundIDByTag := make(map[string]int)
+		var allImportedInboundIDs []int
+		groupToTargetInboundIDs := make(map[int64][]int)
+		roleAllowedInbounds := make(map[int][]int)
+
+		if importInbounds && tx.Migrator().HasTable("inbounds") {
+			proxyProtos := map[string]bool{
+				"vless": true, "vmess": true, "trojan": true, "shadowsocks": true,
+				"wireguard": true, "hysteria": true, "tuic": true, "masque": true,
+			}
+			var existingTags []struct {
+				ID  int    `gorm:"column:id"`
+				Tag string `gorm:"column:tag"`
+			}
+			_ = tx.Table("inbounds").Select("id, tag").Find(&existingTags).Error
+			for _, et := range existingTags {
+				inboundIDByTag[et.Tag] = et.ID
+			}
+
+			subSortIdx := 1
+			for _, cc := range ds.CoreConfigs {
+				var cfg struct {
+					Inbounds []map[string]any `json:"inbounds"`
+				}
+				if err := json.Unmarshal([]byte(pgStr(cc, "config")), &cfg); err != nil {
+					continue
+				}
+				for _, rawInb := range cfg.Inbounds {
+					proto := strings.ToLower(strings.TrimSpace(fmt.Sprint(rawInb["protocol"])))
+					if !proxyProtos[proto] {
+						continue
+					}
+					tag := strings.TrimSpace(fmt.Sprint(rawInb["tag"]))
+					if tag == "" || tag == "<nil>" {
+						continue
+					}
+					if existingID, exists := inboundIDByTag[tag]; exists {
+						allImportedInboundIDs = append(allImportedInboundIDs, existingID)
+						continue
+					}
+					listen := ""
+					if lv, ok := rawInb["listen"]; ok && lv != nil {
+						listen = fmt.Sprint(lv)
+					}
+					port := 0
+					if pv, ok := rawInb["port"]; ok && pv != nil {
+						switch t := pv.(type) {
+						case float64:
+							port = int(t)
+						case int:
+							port = t
+						case string:
+							port, _ = strconv.Atoi(t)
+						}
+					}
+					settingsMap := map[string]any{}
+					if sv, ok := rawInb["settings"].(map[string]any); ok {
+						for k, v := range sv {
+							settingsMap[k] = v
+						}
+						if _, hasClients := settingsMap["clients"]; hasClients {
+							settingsMap["clients"] = []any{}
+						}
+					}
+					settingsBytes, _ := json.Marshal(settingsMap)
+
+					enable := true
+					streamJSON := "{}"
+					if stv, ok := rawInb["streamSettings"].(map[string]any); ok {
+						if sb, err := json.Marshal(stv); err == nil {
+							streamJSON = string(sb)
+						}
+						if tlsMap, ok := stv["tlsSettings"].(map[string]any); ok {
+							if certs, ok := tlsMap["certificates"].([]any); ok {
+								for _, ci := range certs {
+									if cm, ok := ci.(map[string]any); ok {
+										for _, fk := range []string{"certificateFile", "keyFile"} {
+											if fp, ok := cm[fk].(string); ok && fp != "" {
+												if _, statErr := os.Stat(fp); statErr != nil {
+													enable = false
+												}
+											}
+										}
+									}
+								}
+							}
+						}
+					}
+					sniffJSON := `{"enabled":true,"destOverride":["http","tls","quic","fakedns"]}`
+					if snv, ok := rawInb["sniffing"].(map[string]any); ok {
+						if sb, err := json.Marshal(snv); err == nil {
+							sniffJSON = string(sb)
+						}
+					}
+
+					inb := model.Inbound{
+						UserId:            fallbackAdminID,
+						UsageMultiplier:   1,
+						Remark:            tag,
+						SubSortIndex:      subSortIdx,
+						Enable:            enable,
+						TrafficReset:      "never",
+						TrafficResetDay:   1,
+						Listen:            listen,
+						Port:              port,
+						Protocol:          model.Protocol(proto),
+						Settings:          string(settingsBytes),
+						StreamSettings:    streamJSON,
+						Tag:               tag,
+						Sniffing:          sniffJSON,
+						ShareAddrStrategy: "node",
+					}
+					subSortIdx++
+					if err := tx.Create(&inb).Error; err != nil {
+						logger.Warningf("[PasarGuardImport] skip inbound %s: %v", tag, err)
+						continue
+					}
+					inboundIDByTag[tag] = inb.Id
+					allImportedInboundIDs = append(allImportedInboundIDs, inb.Id)
+					report.InboundsInserted++
+				}
+			}
+
+			// Map PasarGuard inbound_id -> tag -> target Kashinet inbound_id
+			pgInboundTagByID := make(map[int64]string, len(ds.Inbounds))
+			for _, pi := range ds.Inbounds {
+				pgInboundTagByID[pgInt64(pi, "id")] = strings.TrimSpace(pgStr(pi, "tag"))
+			}
+			groupInbSeen := make(map[int64]map[int]bool)
+			for _, ig := range ds.InboundGroups {
+				pgInbID := pgInt64(ig, "inbound_id")
+				pgGrpID := pgInt64(ig, "group_id")
+				tag := pgInboundTagByID[pgInbID]
+				targetID := inboundIDByTag[tag]
+				if targetID == 0 {
+					continue
+				}
+				if groupInbSeen[pgGrpID] == nil {
+					groupInbSeen[pgGrpID] = make(map[int]bool)
+				}
+				if !groupInbSeen[pgGrpID][targetID] {
+					groupInbSeen[pgGrpID][targetID] = true
+					groupToTargetInboundIDs[pgGrpID] = append(groupToTargetInboundIDs[pgGrpID], targetID)
+				}
+			}
+
+			// Apply per-role allowed_inbound_ids from PasarGuard access.allowed_group_ids
+			for _, r := range ds.Roles {
+				srcRID := pgInt64(r, "id")
+				if sourceRoleIsOwner[srcRID] {
+					continue
+				}
+				targetRID := roleIDMap[srcRID]
+				if targetRID == 0 {
+					continue
+				}
+				var acc struct {
+					AllowedGroupIDs []int64 `json:"allowed_group_ids"`
+				}
+				if err := json.Unmarshal([]byte(pgStr(r, "access")), &acc); err != nil || len(acc.AllowedGroupIDs) == 0 {
+					continue
+				}
+				seen := make(map[int]bool)
+				var allowed []int
+				for _, gid := range acc.AllowedGroupIDs {
+					for _, tid := range groupToTargetInboundIDs[gid] {
+						if !seen[tid] {
+							seen[tid] = true
+							allowed = append(allowed, tid)
+						}
+					}
+				}
+				if len(allowed) > 0 {
+					sort.Ints(allowed)
+					roleAllowedInbounds[targetRID] = allowed
+					if accJSON, err := json.Marshal(map[string]any{"allowed_inbound_ids": allowed}); err == nil {
+						tx.Table("admin_roles").Where("id = ?", targetRID).Update("access", string(accJSON))
+					}
+				}
+			}
+
+			// Import Hosts linked to imported inbounds
+			if tx.Migrator().HasTable("hosts") {
+				for idx, h := range ds.Hosts {
+					tag := strings.TrimSpace(pgStr(h, "inbound_tag"))
+					inbID := inboundIDByTag[tag]
+					if inbID == 0 {
+						continue
+					}
+					remark := strings.TrimSpace(pgStr(h, "remark"))
+					if remark == "" {
+						remark = fmt.Sprintf("host-%d", idx+1)
+					}
+					sec := strings.ToLower(strings.TrimSpace(pgStr(h, "security")))
+					if sec == "" || sec == "inbound_default" {
+						sec = "same"
+					}
+					var alpn []string
+					alpnRaw := strings.TrimSpace(pgStr(h, "alpn"))
+					if alpnRaw != "" && alpnRaw != "none" {
+						for _, p := range strings.Split(alpnRaw, ",") {
+							if pt := strings.TrimSpace(p); pt != "" {
+								alpn = append(alpn, pt)
+							}
+						}
+					}
+					host := model.Host{
+						InboundId:     inbID,
+						SortOrder:     int(pgInt64(h, "priority")),
+						Remark:        remark,
+						IsDisabled:    pgBool(h, "is_disabled"),
+						Address:       pgStr(h, "address"),
+						Port:          int(pgInt64(h, "port")),
+						Security:      sec,
+						Sni:           pgStr(h, "sni"),
+						HostHeader:    pgStr(h, "host"),
+						Path:          pgStr(h, "path"),
+						Alpn:          alpn,
+						Fingerprint:   pgStr(h, "fingerprint"),
+						AllowInsecure: pgBool(h, "allowinsecure"),
+						CreatedAt:     nowMs,
+						UpdatedAt:     nowMs,
+					}
+					if err := tx.Create(&host).Error; err == nil {
+						report.HostsInserted++
+					}
 				}
 			}
 		}
@@ -821,6 +1079,7 @@ func (s *ServerService) ImportPasarGuardBackup(file multipart.File, filename str
 		}
 
 		clientBatch := make([]model.ClientRecord, 0, len(ds.Users))
+		clientSrcUIDs := make([]int64, 0, len(ds.Users))
 		trafficBatch := make([]xray.ClientTraffic, 0, len(ds.Users))
 
 		for _, u := range ds.Users {
@@ -914,6 +1173,7 @@ func (s *ServerService) ImportPasarGuardBackup(file multipart.File, filename str
 				CreatedAt:        createdAt,
 				UpdatedAt:        updatedAt,
 			})
+			clientSrcUIDs = append(clientSrcUIDs, srcUID)
 			trafficBatch = append(trafficBatch, xray.ClientTraffic{
 				InboundId:  0,
 				Enable:     enable,
@@ -955,6 +1215,58 @@ func (s *ServerService) ImportPasarGuardBackup(file multipart.File, filename str
 				return fmt.Errorf("batch insert client_traffics: %w", err)
 			}
 		}
+
+		// Link each migrated client to its exact group's imported inbounds (or owner role's allowed inbounds).
+		if importInbounds && len(allImportedInboundIDs) > 0 && len(clientBatch) > 0 && tx.Migrator().HasTable("client_inbounds") {
+			adminRoleByTargetID := make(map[int]int)
+			var adminRolesRows []struct {
+				ID     int `gorm:"column:id"`
+				RoleID int `gorm:"column:role_id"`
+			}
+			_ = tx.Table("users").Select("id, role_id").Find(&adminRolesRows).Error
+			for _, ar := range adminRolesRows {
+				adminRoleByTargetID[ar.ID] = ar.RoleID
+			}
+
+			var ciBatch []model.ClientInbound
+			for i, cr := range clientBatch {
+				if cr.Id == 0 {
+					continue
+				}
+				srcUID := clientSrcUIDs[i]
+				seen := make(map[int]bool)
+				var targets []int
+				for _, gid := range userAllGroups[srcUID] {
+					for _, tid := range groupToTargetInboundIDs[gid] {
+						if !seen[tid] {
+							seen[tid] = true
+							targets = append(targets, tid)
+						}
+					}
+				}
+				if len(targets) == 0 {
+					if rID := adminRoleByTargetID[cr.OwnerAdminId]; rID > 0 && len(roleAllowedInbounds[rID]) > 0 {
+						targets = roleAllowedInbounds[rID]
+					} else {
+						targets = allImportedInboundIDs
+					}
+				}
+				for _, tid := range targets {
+					ciBatch = append(ciBatch, model.ClientInbound{
+						ClientId:  cr.Id,
+						InboundId: tid,
+						CreatedAt: nowMs,
+					})
+				}
+			}
+			if len(ciBatch) > 0 {
+				if err := tx.CreateInBatches(&ciBatch, 500).Error; err != nil {
+					return fmt.Errorf("batch insert client_inbounds: %w", err)
+				}
+				report.ClientInboundsLinked = len(ciBatch)
+			}
+		}
+		logger.Infof("[PasarGuardImport] inbounds=%d hosts=%d client_inbounds=%d", report.InboundsInserted, report.HostsInserted, report.ClientInboundsLinked)
 
 		// 5. Optional subscription settings
 		if migrateSettings && len(ds.Settings) > 0 && tx.Migrator().HasTable("settings") {
