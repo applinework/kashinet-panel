@@ -20,18 +20,30 @@ func delegatedAPIRouteScope(method string, fullPath string) (string, bool) {
 		switch fullPath {
 		case "/panel/api/clients/list",
 			"/panel/api/clients/list/paged",
+			"/panel/api/clients/get",
 			"/panel/api/clients/get/:email",
+			"/panel/api/clients/get/subId/:subId",
+			"/panel/api/clients/get/tgId/:tgId",
 			"/panel/api/clients/traffic/:email",
 			"/panel/api/clients/subLinks/:subId",
 			"/panel/api/clients/links/:email",
 			"/panel/api/clients/:email/activity",
-			"/panel/api/clients/:email/activity/status":
+			"/panel/api/clients/:email/activity/status",
+			"/panel/api/inbounds/list",
+			"/panel/api/inbounds/list/slim",
+			"/panel/api/inbounds/options",
+			"/panel/api/inbounds/get/:id":
 			return panel.ApiTokenScopeClientsRead, true
 		}
 	case http.MethodPost:
 		switch fullPath {
 		case "/panel/api/clients/add",
-			"/panel/api/clients/bulkCreate":
+			"/panel/api/clients/bulkCreate",
+			"/panel/api/clients/update",
+			"/panel/api/clients/update/:email",
+			"/panel/api/clients/del",
+			"/panel/api/clients/del/:email",
+			"/panel/api/clients/resetTraffic/:email":
 			return panel.ApiTokenScopeClientsCreate, true
 		}
 	}

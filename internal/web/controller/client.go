@@ -231,6 +231,7 @@ func (a *ClientController) get(c *gin.Context) {
 }
 
 func (a *ClientController) getBySubId(c *gin.Context) {
+	scope := a.clientScope(c, "view")
 	records, err := a.clientService.GetRecordsBySubID(c.Param("subId"))
 	if err == nil && len(records) == 0 {
 		err = gorm.ErrRecordNotFound
@@ -241,6 +242,9 @@ func (a *ClientController) getBySubId(c *gin.Context) {
 	}
 	results := make([]gin.H, 0, len(records))
 	for _, rec := range records {
+		if _, err := a.clientService.RequireClientForScopeByEmail(scope, rec.Email); err != nil {
+			continue
+		}
 		payload, err := a.buildClientPayload(rec)
 		if err != nil {
 			jsonMsg(c, I18nWeb(c, "pages.inbounds.toasts.obtain"), err)
@@ -252,6 +256,7 @@ func (a *ClientController) getBySubId(c *gin.Context) {
 }
 
 func (a *ClientController) getByTgId(c *gin.Context) {
+	scope := a.clientScope(c, "view")
 	tgIdStr := c.Param("tgId")
 	tgId, err := strconv.ParseInt(tgIdStr, 10, 64)
 	if err != nil {
@@ -265,6 +270,9 @@ func (a *ClientController) getByTgId(c *gin.Context) {
 	}
 	results := make([]gin.H, 0, len(records))
 	for _, rec := range records {
+		if _, err := a.clientService.RequireClientForScopeByEmail(scope, rec.Email); err != nil {
+			continue
+		}
 		payload, err := a.buildClientPayload(rec)
 		if err != nil {
 			jsonMsg(c, I18nWeb(c, "get"), err)
@@ -773,6 +781,10 @@ func (a *ClientController) lastOnline(c *gin.Context) {
 
 func (a *ClientController) getTrafficByEmail(c *gin.Context) {
 	email := c.Param("email")
+	if _, err := a.clientService.RequireClientForScopeByEmail(a.clientScope(c, "view"), email); err != nil {
+		jsonMsg(c, I18nWeb(c, "pages.inbounds.toasts.trafficGetError"), err)
+		return
+	}
 	traffic, err := a.inboundService.GetClientTrafficByEmail(email)
 	if err != nil {
 		jsonMsg(c, I18nWeb(c, "pages.inbounds.toasts.trafficGetError"), err)
@@ -801,7 +813,12 @@ func (a *ClientController) getSubLinks(c *gin.Context) {
 }
 
 func (a *ClientController) getClientLinks(c *gin.Context) {
-	links, err := a.inboundService.GetAllClientLinks(resolveHost(c), c.Param("email"))
+	email := c.Param("email")
+	if _, err := a.clientService.RequireClientForScopeByEmail(a.clientScope(c, "view"), email); err != nil {
+		jsonMsg(c, I18nWeb(c, "pages.inbounds.toasts.obtain"), err)
+		return
+	}
+	links, err := a.inboundService.GetAllClientLinks(resolveHost(c), email)
 	if err != nil {
 		jsonMsg(c, I18nWeb(c, "pages.inbounds.toasts.obtain"), err)
 		return

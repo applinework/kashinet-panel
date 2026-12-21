@@ -49,32 +49,53 @@ func (a *APIController) requireMCPEnabled(c *gin.Context) {
 }
 
 func (a *APIController) checkAPIAuth(c *gin.Context) {
-	setAuthenticated := func(scope string) {
-		if u, err := a.userService.GetFirstUser(); err == nil {
-			session.SetAPIAuthUser(c, u)
-		}
-		c.Set("api_authed", true)
-		c.Set("api_token_scope", scope)
-	}
-	matchedScope := ""
-	if after, ok := strings.CutPrefix(c.GetHeader("Authorization"), "Bearer "); ok {
-		if row, matched := a.apiTokenService.MatchToken(after); matched {
-			matchedScope = row.Scope
-		}
-	}
 	// Verified mTLS keeps its historical node-sync identity. Only an explicit
 	// node-admin bearer elevates it to panel-administration authority.
 	if c.Request.TLS != nil && len(c.Request.TLS.VerifiedChains) > 0 {
-		scope := model.ApiScopeNodeSync
-		if matchedScope == model.ApiScopeNodeAdmin {
-			scope = model.ApiScopeNodeAdmin
+		u, err := a.userService.GetFirstUser()
+		if err != nil || u == nil {
+			c.AbortWithStatus(http.StatusUnauthorized)
+			return
 		}
-		setAuthenticated(scope)
+		scope := model.ApiScopeNodeSync
+		if after, ok := strings.CutPrefix(c.GetHeader("Authorization"), "Bearer "); ok {
+			if auth, err := a.apiTokenService.AuthenticateToken(after); err == nil && auth.Scope == model.ApiScopeNodeAdmin {
+				scope = model.ApiScopeNodeAdmin
+			}
+		}
+		session.SetAPIAuthPrincipal(c, u, &session.APIAuthPrincipal{
+			Kind:   session.APIAuthPrincipalKindMTLS,
+			Scopes: []string{"*"},
+		})
+		c.Set("api_authed", true)
+		c.Set("api_token_scope", scope)
 		c.Next()
 		return
 	}
-	if matchedScope != "" {
-		setAuthenticated(matchedScope)
+	if after, ok := strings.CutPrefix(c.GetHeader("Authorization"), "Bearer "); ok {
+		auth, err := a.apiTokenService.AuthenticateToken(after)
+		if err != nil || auth == nil {
+			c.AbortWithStatus(http.StatusUnauthorized)
+			return
+		}
+		user := auth.Subject
+		if user == nil {
+			if u, err := a.userService.GetFirstUser(); err == nil {
+				user = u
+			}
+		}
+		if user == nil {
+			c.AbortWithStatus(http.StatusUnauthorized)
+			return
+		}
+		session.SetAPIAuthPrincipal(c, user, &session.APIAuthPrincipal{
+			TokenId:   auth.TokenId,
+			TokenName: auth.TokenName,
+			Kind:      auth.Kind,
+			Scopes:    auth.Scopes,
+		})
+		c.Set("api_authed", true)
+		c.Set("api_token_scope", auth.Scope)
 		c.Next()
 		return
 	}
@@ -214,6 +235,7 @@ func (a *APIController) initRouter(g *gin.RouterGroup, router http.Handler) {
 	api := g.Group("/panel/api")
 	api.Use(a.checkAPIAuth)
 	api.Use(a.enforceTokenScope)
+	api.Use(enforceDelegatedAPIScope())
 	// Decode + verify the node config envelope (zstd + X-Config-Sha256) and
 	// advertise support, before CSRF/handlers read the body.
 	api.Use(middleware.ConfigEnvelopeMiddleware())

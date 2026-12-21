@@ -115,6 +115,12 @@ func (s *InboundService) maintainTrafficLocked() (bool, bool, []int, []trafficIn
 	if err != nil {
 		return false, false, nil, nil, nil, err
 	}
+	if adminNeedRestart, adminClientsDisabled, adminErr := s.SyncAndEnforceAdminUsageLimits(); adminErr != nil {
+		logger.Warning("sync and enforce admin usage limits failed:", adminErr)
+	} else {
+		needRestart = needRestart || adminNeedRestart
+		clientsDisabled = clientsDisabled || adminClientsDisabled
+	}
 	needRestart = needRestart || s.applyTrafficMutationBatch(batch)
 	if clientsDisabled {
 		queueLocalDepletionRestart(batch)
@@ -215,6 +221,11 @@ func (s *InboundService) addClientTraffic(tx *gorm.DB, traffics []*xray.ClientTr
 			t.Up, t.Down, now, ct.Email,
 		).Error; err != nil {
 			return fmt.Errorf("update traffic for %s: %w", ct.Email, err)
+		}
+		if delta := t.Up + t.Down; delta > 0 {
+			if ledgerErr := addAdminUsedBytesByClientEmail(tx, ct.Email, delta); ledgerErr != nil {
+				return fmt.Errorf("update admin used bytes for %s: %w", ct.Email, ledgerErr)
+			}
 		}
 	}
 
