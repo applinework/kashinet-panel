@@ -1368,3 +1368,31 @@ func validateClientSpeedLimits(client model.Client, limits adminRoleClientLimits
 	_, _ = client, limits
 	return nil
 }
+
+// ListForScope returns all clients visible to the given ClientAccessScope.
+func (s *ClientService) ListForScope(scope ClientAccessScope) ([]ClientWithAttachments, error) {
+	scope = normalizeClientAccessScope(scope)
+	if scope.Mode == ClientAccessNone {
+		return []ClientWithAttachments{}, nil
+	}
+	rows, err := s.List()
+	if err != nil {
+		return nil, err
+	}
+	out := make([]ClientWithAttachments, 0, len(rows))
+	for _, row := range rows {
+		if scope.Mode == ClientAccessOwn && row.OwnerAdminId != scope.AdminID {
+			continue
+		}
+		if !clientGroupAllowed(scope, row.Group) {
+			continue
+		}
+		if scope.RestrictInbounds && !scope.AllowAllInbounds {
+			if len(row.InboundIds) == 0 || !clientInboundsAllowed(scope, row.InboundIds) {
+				continue
+			}
+		}
+		out = append(out, row)
+	}
+	return out, nil
+}

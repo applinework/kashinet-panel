@@ -11,6 +11,7 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/entity"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/service"
+	"github.com/mhsanaei/3x-ui/v3/internal/web/session"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/websocket"
 
 	"github.com/gin-gonic/gin"
@@ -108,8 +109,17 @@ func (a *ClientController) initRouter(g *gin.RouterGroup) {
 	g.POST("/lastOnline", a.lastOnline)
 }
 
+func (a *ClientController) loginUser(c *gin.Context) *model.User {
+	return session.GetLoginUser(c)
+}
+
+func (a *ClientController) clientScope(c *gin.Context, perm string) service.ClientAccessScope {
+	return a.clientService.ClientAccessScopeForAdmin(a.loginUser(c), perm)
+}
+
 func (a *ClientController) list(c *gin.Context) {
-	rows, err := a.clientService.List()
+	scope := a.clientScope(c, "view")
+	rows, err := a.clientService.ListForScope(scope)
 	if err != nil {
 		jsonMsg(c, I18nWeb(c, "pages.inbounds.toasts.obtain"), err)
 		return
@@ -133,6 +143,9 @@ func (a *ClientController) listPaged(c *gin.Context) {
 		jsonMsg(c, I18nWeb(c, "pages.inbounds.toasts.obtain"), err)
 		return
 	}
+	user := a.loginUser(c)
+	params.Scope = a.clientService.ClientAccessScopeForAdmin(user, "view")
+	params.AllowOwnerFilter = a.clientService.CanFilterClientOwnersForAdmin(user)
 	resp, err := a.clientService.ListPaged(&a.inboundService, &a.settingService, params)
 	if err != nil {
 		jsonMsg(c, I18nWeb(c, "pages.inbounds.toasts.obtain"), err)
@@ -204,7 +217,7 @@ func (a *ClientController) get(c *gin.Context) {
 	if !ok {
 		return
 	}
-	rec, err := a.clientService.GetRecordByEmail(nil, email)
+	rec, err := a.clientService.RequireClientForScopeByEmail(a.clientScope(c, "view"), email)
 	if err != nil {
 		jsonMsg(c, I18nWeb(c, "pages.inbounds.toasts.obtain"), err)
 		return
@@ -268,7 +281,7 @@ func (a *ClientController) create(c *gin.Context) {
 		jsonMsg(c, I18nWeb(c, "somethingWentWrong"), err)
 		return
 	}
-	needRestart, err := a.clientService.Create(&a.inboundService, &payload)
+	needRestart, err := a.clientService.CreateForAdmin(a.loginUser(c), &a.inboundService, &payload)
 	// Flagged before the error check: a partly-applied create leaves clients
 	// committed on the inbounds that succeeded, and those still need the restart.
 	if needRestart {
@@ -289,6 +302,10 @@ func (a *ClientController) create(c *gin.Context) {
 func (a *ClientController) update(c *gin.Context) {
 	email, ok := clientEmailParam(c)
 	if !ok {
+		return
+	}
+	if _, err := a.clientService.RequireClientForScopeByEmail(a.clientScope(c, "edit"), email); err != nil {
+		jsonMsg(c, I18nWeb(c, "somethingWentWrong"), err)
 		return
 	}
 	body, err := c.GetRawData()
@@ -318,6 +335,10 @@ func (a *ClientController) update(c *gin.Context) {
 func (a *ClientController) delete(c *gin.Context) {
 	email, ok := clientEmailParam(c)
 	if !ok {
+		return
+	}
+	if _, err := a.clientService.RequireClientForScopeByEmail(a.clientScope(c, "delete"), email); err != nil {
+		jsonMsg(c, I18nWeb(c, "somethingWentWrong"), err)
 		return
 	}
 	keepTraffic := c.Query("keepTraffic") == "1"
@@ -634,6 +655,10 @@ func (a *ClientController) delOrphans(c *gin.Context) {
 
 func (a *ClientController) resetTrafficByEmail(c *gin.Context) {
 	email := c.Param("email")
+	if _, err := a.clientService.RequireClientForScopeByEmail(a.clientScope(c, "resetUsage"), email); err != nil {
+		jsonMsg(c, I18nWeb(c, "somethingWentWrong"), err)
+		return
+	}
 	needRestart, err := a.clientService.ResetTrafficByEmail(&a.inboundService, email)
 	if err != nil {
 		jsonMsg(c, I18nWeb(c, "somethingWentWrong"), err)

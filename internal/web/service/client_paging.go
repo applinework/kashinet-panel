@@ -62,7 +62,10 @@ type ClientPageParams struct {
 	AutoRenew  string `form:"autoRenew"`
 	HasTgID    string `form:"hasTgId"`
 	HasComment string `form:"hasComment"`
-	Group      string `form:"group"`
+	Group            string            `form:"group"`
+	Owner            string            `form:"owner"`
+	Scope            ClientAccessScope `form:"-" json:"-"`
+	AllowOwnerFilter bool              `form:"-" json:"-"`
 }
 
 // ClientPageResponse is the shape returned by ListPaged. `Total` is the
@@ -298,6 +301,13 @@ func (q clientQuery) applyParams(tx *gorm.DB, params ClientPageParams, onlines [
 		// The raw names cover non-ASCII capitals, which SQLite's LOWER() leaves alone.
 		where("(LOWER(TRIM(COALESCE(c.group_name, ''))) IN ? OR TRIM(COALESCE(c.group_name, '')) IN ?)", groups, groupVariants(params.Group))
 	}
+	if params.AllowOwnerFilter {
+		if ownerStr := strings.TrimSpace(params.Owner); ownerStr != "" {
+			if ownerID, err := strconv.Atoi(ownerStr); err == nil && ownerID > 0 {
+				where("c.owner_admin_id = ?", ownerID)
+			}
+		}
+	}
 	return tx, narrowed
 }
 
@@ -363,6 +373,29 @@ func (q clientQuery) applyOrder(tx *gorm.DB, sortKey, order string) *gorm.DB {
 	return tx.Order(expr + dir + ", c.id" + tieDir)
 }
 
+func (q clientQuery) applyScope(tx *gorm.DB, scope ClientAccessScope) *gorm.DB {
+	scope = normalizeClientAccessScope(scope)
+	if scope.Mode == ClientAccessNone {
+		return tx.Where("1 = 0")
+	}
+	if scope.Mode == ClientAccessOwn {
+		tx = tx.Where("c.owner_admin_id = ?", scope.AdminID)
+	}
+	if scope.RestrictGroups && !scope.AllowAllGroups {
+		if len(scope.AllowedGroups) == 0 {
+			return tx.Where("1 = 0")
+		}
+		tx = tx.Where("LOWER(TRIM(COALESCE(c.group_name, ''))) IN ?", scope.AllowedGroups)
+	}
+	if scope.RestrictInbounds && !scope.AllowAllInbounds {
+		if len(scope.AllowedInboundIDs) == 0 {
+			return tx.Where("1 = 0")
+		}
+		tx = tx.Where("EXISTS (SELECT 1 FROM client_inbounds ci WHERE ci.client_id = c.id AND ci.inbound_id IN ?)", scope.AllowedInboundIDs)
+	}
+	return tx
+}
+
 // ListPaged returns one page of clients together with the counts the clients
 // page header needs. Every predicate runs in SQL, so the cost tracks the page
 // size rather than the number of clients on the panel.
@@ -395,17 +428,17 @@ func (s *ClientService) ListPaged(inboundSvc *InboundService, settingSvc *Settin
 	q := newClientQuery(db, time.Now().UnixMilli(), expireDiffMs, trafficDiffBytes)
 
 	var total int64
-	if err := db.Model(&model.ClientRecord{}).Count(&total).Error; err != nil {
+	if err := q.applyScope(db.Table("clients AS c"), params.Scope).Count(&total).Error; err != nil {
 		return nil, err
 	}
 
-	summary, err := q.summary(onlines, int(total))
+	summary, err := q.summary(onlines, int(total), params.Scope)
 	if err != nil {
 		return nil, err
 	}
 
 	filtered := total
-	if scoped, narrowed := q.applyParams(q.from(), params, onlines); narrowed {
+	if scoped, narrowed := q.applyParams(q.applyScope(q.from(), params.Scope), params, onlines); narrowed {
 		if err := scoped.Count(&filtered).Error; err != nil {
 			return nil, err
 		}
@@ -441,7 +474,7 @@ func (s *ClientService) ListPaged(inboundSvc *InboundService, settingSvc *Settin
 // clientPageMaxSize rows, which stays under sqlInChunk, so the follow-up IN
 // lists need no chunking.
 func (q clientQuery) pageRows(params ClientPageParams, onlines []string, offset, limit int) ([]ClientSlim, error) {
-	tx, _ := q.applyParams(q.from(), params, onlines)
+	tx, _ := q.applyParams(q.applyScope(q.from(), params.Scope), params, onlines)
 	var ids []int
 	if err := q.applyOrder(tx, params.Sort, params.Order).
 		Offset(offset).Limit(limit).
@@ -501,7 +534,7 @@ func (q clientQuery) pageRows(params ClientPageParams, onlines []string, offset,
 	return items, nil
 }
 
-func (q clientQuery) summary(onlines []string, total int) (ClientsSummary, error) {
+func (q clientQuery) summary(onlines []string, total int, scope ClientAccessScope) (ClientsSummary, error) {
 	s := ClientsSummary{
 		Total:    total,
 		Online:   []string{},
@@ -518,7 +551,7 @@ func (q clientQuery) summary(onlines []string, total int) (ClientsSummary, error
 	}
 	// SUM over an empty table yields NULL, which not every driver scans into an
 	// int; COALESCE keeps a panel with no clients from erroring out.
-	if err := q.from().Select(
+	if err := q.applyScope(q.from(), scope).Select(
 		"COALESCE(SUM(CASE WHEN " + q.activeExpr() + " THEN 1 ELSE 0 END), 0) AS active," +
 			" COALESCE(SUM(CASE WHEN " + q.depletedExpr() + " THEN 1 ELSE 0 END), 0) AS depleted," +
 			" COALESCE(SUM(CASE WHEN " + q.expiringExpr() + " THEN 1 ELSE 0 END), 0) AS expiring," +
@@ -547,7 +580,7 @@ func (q clientQuery) summary(onlines []string, total int) (ClientsSummary, error
 			continue
 		}
 		var emails []string
-		if err := q.from().Where(b.cond).
+		if err := q.applyScope(q.from(), scope).Where(b.cond).
 			Order("c.id ASC").Limit(clientSummaryEmailCap).
 			Pluck("c.email", &emails).Error; err != nil {
 			return s, err
@@ -557,7 +590,7 @@ func (q clientQuery) summary(onlines []string, total int) (ClientsSummary, error
 		}
 	}
 
-	online, onlineCount, err := q.onlineEmails(onlines)
+	online, onlineCount, err := q.onlineEmails(onlines, scope)
 	if err != nil {
 		return s, err
 	}
@@ -569,15 +602,15 @@ func (q clientQuery) summary(onlines []string, total int) (ClientsSummary, error
 // onlineEmails intersects the emails xray reports as connected with the enabled
 // clients this panel stores. The online set lives in memory and is bounded by
 // live connections, so it drives the query rather than a scan of every client.
-func (q clientQuery) onlineEmails(onlines []string) ([]string, int, error) {
+func (q clientQuery) onlineEmails(onlines []string, scope ClientAccessScope) ([]string, int, error) {
 	matched := []string{}
 	count := 0
 	for _, batch := range chunkStrings(onlines, sqlInChunk) {
 		var page []string
-		if err := q.db.Model(&model.ClientRecord{}).
-			Where("COALESCE(enable, FALSE) = TRUE AND email IN ?", batch).
-			Order("id ASC").
-			Pluck("email", &page).Error; err != nil {
+		if err := q.applyScope(q.db.Table("clients AS c"), scope).
+			Where("COALESCE(c.enable, FALSE) = TRUE AND c.email IN ?", batch).
+			Order("c.id ASC").
+			Pluck("c.email", &page).Error; err != nil {
 			return nil, 0, err
 		}
 		count += len(page)
