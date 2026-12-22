@@ -46,6 +46,7 @@ import {
   SearchOutlined,
   SortAscendingOutlined,
   StopOutlined,
+  SwapOutlined,
   TagsOutlined,
   TeamOutlined,
   UploadOutlined,
@@ -62,6 +63,8 @@ import { useClients } from '@/hooks/useClients';
 import { useNodesQuery } from '@/api/queries/useNodesQuery';
 import { useHostsQuery } from '@/api/queries/useHostsQuery';
 import { useDatepicker } from '@/hooks/useDatepicker';
+import { useAdmin } from '@/pg-ui/hooks/use-admin';
+import { HttpUtil } from '@/utils';
 import type {
   ClientRecord,
   InboundOption,
@@ -416,6 +419,51 @@ export default function ClientsPage() {
   const [bulkAttachOpen, setBulkAttachOpen] = useState(false);
   const [bulkDetachOpen, setBulkDetachOpen] = useState(false);
   const [selectedRowKeys, setSelectedRowKeys] = useState<string[]>([]);
+  const { admin: currentAdmin } = useAdmin();
+  const isOwnerAdmin = Boolean(currentAdmin?.role?.is_owner);
+  const [transferOpen, setTransferOpen] = useState(false);
+  const [transferLoading, setTransferLoading] = useState(false);
+  const [transferAdmins, setTransferAdmins] = useState<{ id: number; username: string; roleName?: string }[]>([]);
+  const [transferTargetId, setTransferTargetId] = useState<number | null>(null);
+
+  const openTransferModal = async () => {
+    setTransferOpen(true);
+    setTransferTargetId(null);
+    setTransferLoading(true);
+    try {
+      const res = (await HttpUtil.get('/panel/api/admins/list', undefined, { silent: true })) as {
+        success?: boolean;
+        obj?: { id: number; username: string; roleName?: string }[];
+      };
+      if (res?.success && Array.isArray(res.obj)) {
+        setTransferAdmins(res.obj);
+      }
+    } finally {
+      setTransferLoading(false);
+    }
+  };
+
+  const confirmBulkTransfer = async () => {
+    if (!transferTargetId || selectedRowKeys.length === 0) return;
+    setTransferLoading(true);
+    try {
+      const res = (await HttpUtil.post(
+        '/panel/api/clients/bulkTransferOwner',
+        { emails: [...selectedRowKeys], targetAdminId: transferTargetId },
+        { headers: { 'Content-Type': 'application/json' }, silent: true },
+      )) as { success?: boolean; msg?: string; obj?: { transferred?: number } };
+      if (res?.success) {
+        messageApi.success(`انتقال مالکیت انجام شد (${res.obj?.transferred ?? selectedRowKeys.length} کاربر)`);
+        setSelectedRowKeys([]);
+        setTransferOpen(false);
+        await refresh();
+      } else {
+        messageApi.error(res?.msg || 'انتقال مالکیت ناموفق بود');
+      }
+    } finally {
+      setTransferLoading(false);
+    }
+  };
 
   const [textOpen, setTextOpen] = useState(false);
   const [textTitle, setTextTitle] = useState('');
@@ -1502,6 +1550,17 @@ export default function ClientsPage() {
                                         label: t('pages.clients.subLinks'),
                                         onClick: () => setSubLinksOpen(true),
                                       },
+                                      ...(isOwnerAdmin
+                                        ? [
+                                            { type: 'divider' as const },
+                                            {
+                                              key: 'transferOwner',
+                                              icon: <SwapOutlined aria-hidden />,
+                                              label: 'انتقال به نماینده دیگر',
+                                              onClick: openTransferModal,
+                                            },
+                                          ]
+                                        : []),
                                     ]
                                   : [
                                       {
@@ -2100,6 +2159,28 @@ export default function ClientsPage() {
             onConfirm={onPromptConfirm}
           />
         </LazyMount>
+        <Modal
+          open={transferOpen}
+          title="انتقال گروهی کاربران به نماینده دیگر"
+          okText="انتقال"
+          cancelText={t('cancel')}
+          confirmLoading={transferLoading}
+          okButtonProps={{ disabled: !transferTargetId }}
+          onOk={confirmBulkTransfer}
+          onCancel={() => setTransferOpen(false)}
+        >
+          <p>تعداد کاربران انتخاب‌شده: <b>{selectedRowKeys.length}</b></p>
+          <Select
+            style={{ width: '100%' }}
+            placeholder="انتخاب نماینده مقصد"
+            value={transferTargetId ?? undefined}
+            onChange={(val) => setTransferTargetId(val)}
+            options={transferAdmins.map((a) => ({
+              value: a.id,
+              label: a.roleName ? `${a.username} (${a.roleName})` : a.username,
+            }))}
+          />
+        </Modal>
       </Layout>
     </ConfigProvider>
   );

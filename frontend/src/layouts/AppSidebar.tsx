@@ -83,7 +83,8 @@ const iconByName: Record<IconName, ComponentType> = {
 };
 
 export default function AppSidebar() {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+  const isFa = (i18n.language || '').toLowerCase().startsWith('fa');
   const { isDark, isUltra, toggleTheme, toggleUltra } = useTheme();
   const navigate = useNavigate();
   const { pathname, search } = useLocation();
@@ -118,7 +119,7 @@ export default function AppSidebar() {
       { key: '/settings', icon: 'setting', title: t('menu.settings'), dockLabel: 'Settings', inBottomDock: true },
       { key: '/groups', icon: 'groups', title: t('menu.groups') },
       { key: '/admin-roles', icon: 'roles', title: t('adminRoles.title', { defaultValue: 'Admin Roles' }) },
-      { key: '/finance', icon: 'finance', title: 'Finance & Billing' },
+      { key: '/finance', icon: 'finance', title: isFa ? 'مالی و کیف پول' : 'Finance & Billing' },
       { key: '/outbound', icon: 'outbound', title: t('menu.outbounds') },
       { key: '/routing', icon: 'routing', title: t('menu.routing') },
       { key: '/xray', icon: 'tool', title: t('menu.xray') },
@@ -213,7 +214,7 @@ export default function AppSidebar() {
       {[
         { key: '/settings#general', label: t('pages.settings.panelSettings', { defaultValue: 'General' }), dot: '#a3e635' },
         { key: '/settings#security', label: t('pages.settings.securitySettings', { defaultValue: 'Security / Authentication' }), dot: '#f59e0b' },
-        { key: '/settings#auto-backup', label: 'Auto Backup (Telegram)', dot: '#a855f7' },
+        { key: '/settings#auto-backup', label: isFa ? 'بکاپ خودکار تلگرام' : 'Auto Backup (Telegram)', dot: '#a855f7' },
         { key: '/settings#telegram', label: t('pages.settings.TGBotSettings', { defaultValue: 'Telegram Bot' }), dot: '#38bdf8' },
         { key: '/settings#email', label: t('pages.settings.emailSettings', { defaultValue: 'Email / SMTP' }), dot: '#a78bfa' },
         { key: '/settings#subscription', label: t('pages.settings.subSettings', { defaultValue: 'Subscription' }), dot: '#fb7185' },

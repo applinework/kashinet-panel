@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
+import { useTranslation } from 'react-i18next';
 import {
   Alert,
   Button,
@@ -62,6 +63,9 @@ function formatBytes(bytes: number): string {
 }
 
 export default function AutoBackupTab() {
+  const { i18n } = useTranslation();
+  const isFa = (i18n.language || '').toLowerCase().startsWith('fa');
+  const L = (fa: string, en: string) => (isFa ? fa : en);
   const [messageApi, messageContextHolder] = message.useMessage();
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -169,12 +173,15 @@ export default function AutoBackupTab() {
             type="info"
             showIcon
             icon={<CloudUploadOutlined />}
-            title="Automatic Dual Telegram Backupper"
-            description="Every scheduled cycle automatically creates and verifies 2 healthy SQLite backup files and sends both to your Telegram bot: (1) Full KashiNet Backup (all admins, roles, resellers, users, inbounds & nodes) and (2) Standard 3x-ui / x-ui Compatible Backup (primary owner + all users & inbounds)."
+            title={L('بکاپر خودکار دوگانه تلگرام', 'Automatic Dual Telegram Backupper')}
+            description={L(
+              'در هر چرخه به‌صورت خودکار ۲ فایل بکاپ سالم SQLite ساخته و به ربات تلگرام ارسال می‌شود: (۱) بکاپ کامل KashiNet (همه ادمین‌ها، رول‌ها، نمایندگان، کاربران و اینباندها) و (۲) بکاپ سازگار با پنل عادی 3x-ui / x-ui.',
+              'Every scheduled cycle automatically creates and verifies 2 healthy SQLite backup files and sends both to your Telegram bot: (1) Full KashiNet Backup (all admins, roles, resellers, users, inbounds & nodes) and (2) Standard 3x-ui / x-ui Compatible Backup (primary owner + all users & inbounds).',
+            )}
           />
 
           <Form layout="vertical" style={{ maxWidth: 620 }}>
-            <Form.Item label="Enable Automatic Backup">
+            <Form.Item label={L('فعال‌سازی بکاپ خودکار', 'Enable Automatic Backup')}>
               <Switch
                 checked={enabled}
                 onChange={setEnabled}
@@ -221,8 +228,11 @@ export default function AutoBackupTab() {
             </Form.Item>
 
             <Form.Item
-              label="Admin Numeric Chat ID"
-              extra="Your Telegram numeric ID (e.g. 123456789). You can enter multiple IDs separated by commas, including channel/group IDs (-100...)."
+              label={L('آیدی عددی ادمین ربات', 'Admin Numeric Chat ID')}
+              extra={L(
+                'آیدی عددی تلگرام شما (مثلاً 123456789). می‌توانید چند آیدی را با کاما جدا کنید (شامل کانال/گروه -100...).',
+                'Your Telegram numeric ID (e.g. 123456789). You can enter multiple IDs separated by commas, including channel/group IDs (-100...).',
+              )}
             >
               <Input
                 value={chatId}
@@ -231,7 +241,7 @@ export default function AutoBackupTab() {
               />
             </Form.Item>
 
-            <Form.Item label="Backup Interval (Hours)">
+            <Form.Item label={L('بازه زمانی بکاپ (ساعت)', 'Backup Interval (Hours)')}>
               <Space wrap>
                 <InputNumber
                   min={1}
@@ -260,14 +270,14 @@ export default function AutoBackupTab() {
                 loading={saving}
                 onClick={onSave}
               >
-                Save Auto Backup Settings
+                {L('ذخیره تنظیمات بکاپ خودکار', 'Save Auto Backup Settings')}
               </Button>
               <Button
                 icon={<SendOutlined />}
                 loading={runningNow}
                 onClick={onSendNow}
               >
-                Send Both Backups Now
+                {L('ارسال هر دو بکاپ همین الان', 'Send Both Backups Now')}
               </Button>
             </Space>
           </Form>
