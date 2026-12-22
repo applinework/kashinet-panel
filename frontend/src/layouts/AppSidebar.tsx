@@ -208,6 +208,7 @@ export default function AppSidebar() {
       {[
         { key: '/settings#general', label: t('pages.settings.panelSettings', { defaultValue: 'General' }), dot: '#a3e635' },
         { key: '/settings#security', label: t('pages.settings.securitySettings', { defaultValue: 'Security / Authentication' }), dot: '#f59e0b' },
+        { key: '/settings#auto-backup', label: 'Auto Backup (Telegram)', dot: '#a855f7' },
         { key: '/settings#telegram', label: t('pages.settings.TGBotSettings', { defaultValue: 'Telegram Bot' }), dot: '#38bdf8' },
         { key: '/settings#email', label: t('pages.settings.emailSettings', { defaultValue: 'Email / SMTP' }), dot: '#a78bfa' },
         { key: '/settings#subscription', label: t('pages.settings.subSettings', { defaultValue: 'Subscription' }), dot: '#fb7185' },

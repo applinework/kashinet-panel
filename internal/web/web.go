@@ -425,6 +425,9 @@ func (s *Server) startTask(restartXray bool, loc *time.Location) {
 
 	s.reloadWechatJobs()
 
+	// Automatic dual Telegram backup job (checks every 5m whether interval is due)
+	_, _ = s.cron.AddJob("@every 5m", job.NewAutoBackupJob())
+
 	if mins := sys.MemoryReleaseIntervalMinutes(); mins > 0 {
 		_, _ = s.cron.AddJob(fmt.Sprintf("@every %dm", mins), job.NewMemoryReleaseJob())
 		go func() {

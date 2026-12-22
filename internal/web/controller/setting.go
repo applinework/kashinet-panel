@@ -51,11 +51,12 @@ type validateRegexForm struct {
 
 // SettingController handles settings and user management operations.
 type SettingController struct {
-	settingService  service.SettingService
-	userService     panel.UserService
-	panelService    panel.PanelService
-	apiTokenService panel.ApiTokenService
-	xrayService     service.XrayService
+	settingService    service.SettingService
+	autoBackupService service.AutoBackupService
+	userService       panel.UserService
+	panelService      panel.PanelService
+	apiTokenService   panel.ApiTokenService
+	xrayService       service.XrayService
 }
 
 // NewSettingController creates a new SettingController and initializes its routes.
@@ -86,6 +87,9 @@ func (a *SettingController) initRouter(g *gin.RouterGroup) {
 	g.POST("/tgBotCapabilities", a.tgBotCapabilities)
 	g.POST("/testDiscord", a.testDiscord)
 	g.POST("/testWechat", a.testWechat)
+	g.GET("/autoBackup", requireOwnerAdminMiddleware(), a.getAutoBackup)
+	g.POST("/autoBackup", requireOwnerAdminMiddleware(), a.saveAutoBackup)
+	g.POST("/autoBackup/runNow", requireOwnerAdminMiddleware(), a.runAutoBackupNow)
 }
 
 func (a *SettingController) validateRegex(c *gin.Context) {
@@ -442,4 +446,32 @@ func (a *SettingController) testDiscord(c *gin.Context) {
 		return
 	}
 	jsonMsg(c, I18nWeb(c, "pages.settings.discordTestSuccess"), nil)
+}
+
+func (a *SettingController) getAutoBackup(c *gin.Context) {
+	view, err := a.autoBackupService.GetConfigView()
+	jsonObj(c, view, err)
+}
+
+func (a *SettingController) saveAutoBackup(c *gin.Context) {
+	var req service.AutoBackupSaveRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		jsonMsg(c, "invalid auto backup settings", err)
+		return
+	}
+	view, err := a.autoBackupService.SaveConfig(req)
+	if err != nil {
+		jsonMsg(c, err.Error(), err)
+		return
+	}
+	jsonMsgObj(c, "Auto backup settings saved", view, nil)
+}
+
+func (a *SettingController) runAutoBackupNow(c *gin.Context) {
+	result, err := a.autoBackupService.SendBackupsNow()
+	if err != nil {
+		jsonMsg(c, err.Error(), err)
+		return
+	}
+	jsonMsgObj(c, "Both backup files sent to Telegram successfully", result, nil)
 }
