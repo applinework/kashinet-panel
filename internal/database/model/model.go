@@ -64,6 +64,14 @@ type User struct {
 	NotificationFiltersJSON string `json:"notificationFilters" gorm:"column:notification_filters;type:text"`
 	PermissionOverridesJSON string `json:"permissionOverrides" gorm:"column:permission_overrides;type:text"`
 
+	WalletEnabled    bool    `json:"walletEnabled" gorm:"column:wallet_enabled;default:false"`
+	WalletBalance    float64 `json:"walletBalance" gorm:"column:wallet_balance;default:0"`
+	Currency         string  `json:"currency" gorm:"column:currency;default:IRT"`
+	ExpireAt         int64   `json:"expireAt" gorm:"column:expire_at;default:0"`
+	LowQuotaWarnedAt int64   `json:"lowQuotaWarnedAt" gorm:"column:low_quota_warned_at;default:0"`
+	BrandLogoURL     string  `json:"brandLogoUrl" gorm:"column:brand_logo_url"`
+	BrandGuideURL    string  `json:"brandGuideUrl" gorm:"column:brand_guide_url"`
+
 	CreatedAt int64 `json:"createdAt" gorm:"autoCreateTime:milli"`
 	UpdatedAt int64 `json:"updatedAt" gorm:"autoUpdateTime:milli"`
 }

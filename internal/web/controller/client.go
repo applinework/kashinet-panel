@@ -89,6 +89,7 @@ func (a *ClientController) initRouter(g *gin.RouterGroup) {
 	g.POST("/bulkEnable", a.bulkEnable)
 	g.POST("/bulkDisable", a.bulkDisable)
 	g.POST("/bulkDel", a.bulkDelete)
+	g.POST("/bulkTransferOwner", requireOwnerAdminMiddleware(), a.bulkTransferOwner)
 	g.POST("/bulkCreate", a.bulkCreate)
 	g.POST("/bulkAttach", a.bulkAttach)
 	g.GET("/bulkAttach/:id", a.attachStatus)
@@ -365,6 +366,7 @@ func (a *ClientController) delete(c *gin.Context) {
 		jsonMsg(c, I18nWeb(c, "somethingWentWrong"), err)
 		return
 	}
+	(&service.AuditLogService{}).Record(a.loginUser(c), "client.delete", email, "")
 	jsonMsg(c, I18nWeb(c, "pages.inbounds.toasts.inboundClientDeleteSuccess"), nil)
 }
 
@@ -466,6 +468,13 @@ func (a *ClientController) bulkAdjust(c *gin.Context) {
 		}
 		result, err = a.clientService.BulkAppendExternalLinks(req.Emails, req.ExternalLinks)
 	} else {
+		if req.AddBytes > 0 && len(req.Emails) > 0 {
+			totalAdded := req.AddBytes * int64(len(req.Emails))
+			if _, chargeErr := (&service.FinanceService{}).ChargeForClientRenew(a.loginUser(c), totalAdded, fmt.Sprintf("%d clients", len(req.Emails))); chargeErr != nil {
+				jsonMsg(c, I18nWeb(c, "somethingWentWrong"), chargeErr)
+				return
+			}
+		}
 		result, needRestart, err = a.clientService.BulkAdjust(&a.inboundService, req.Emails, req.AddDays, req.AddBytes, req.Flow, req.LimitHwid, req.AdTag)
 	}
 	if err != nil {
@@ -477,6 +486,27 @@ func (a *ClientController) bulkAdjust(c *gin.Context) {
 		a.xrayService.SetToNeedRestart()
 	}
 	notifyClientsChanged()
+}
+
+type bulkTransferOwnerRequest struct {
+	Emails        []string `json:"emails"`
+	TargetAdminId int      `json:"targetAdminId"`
+}
+
+func (a *ClientController) bulkTransferOwner(c *gin.Context) {
+	var req bulkTransferOwnerRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		jsonMsg(c, I18nWeb(c, "somethingWentWrong"), err)
+		return
+	}
+	count, err := a.clientService.BulkTransferOwner(req.Emails, req.TargetAdminId)
+	if err != nil {
+		jsonMsg(c, I18nWeb(c, "somethingWentWrong"), err)
+		return
+	}
+	(&service.AuditLogService{}).Record(a.loginUser(c), "client.transfer_owner", fmt.Sprintf("admin#%d", req.TargetAdminId), fmt.Sprintf("count=%d", count))
+	notifyClientsChanged()
+	jsonObj(c, gin.H{"transferred": count}, nil)
 }
 
 type bulkDeleteRequest struct {
@@ -705,6 +735,7 @@ func (a *ClientController) resetTrafficByEmail(c *gin.Context) {
 		jsonMsg(c, I18nWeb(c, "somethingWentWrong"), err)
 		return
 	}
+	(&service.AuditLogService{}).Record(a.loginUser(c), "client.reset_traffic", email, "")
 	jsonMsg(c, I18nWeb(c, "pages.inbounds.toasts.resetInboundClientTrafficSuccess"), nil)
 	if needRestart {
 		a.xrayService.SetToNeedRestart()

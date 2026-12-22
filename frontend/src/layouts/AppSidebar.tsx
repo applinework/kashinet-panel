@@ -24,6 +24,7 @@ import {
   ThunderboltFilled,
   ToolOutlined,
   UserSwitchOutlined,
+  WalletOutlined,
 } from '@ant-design/icons';
 
 import { HttpUtil } from '@/utils';
@@ -46,6 +47,7 @@ type IconName =
   | 'groups'
   | 'admins'
   | 'roles'
+  | 'finance'
   | 'setting'
   | 'tool'
   | 'cluster'
@@ -70,6 +72,7 @@ const iconByName: Record<IconName, ComponentType> = {
   groups: TagsOutlined,
   admins: UserSwitchOutlined,
   roles: SafetyOutlined,
+  finance: WalletOutlined,
   setting: SettingOutlined,
   tool: ToolOutlined,
   cluster: ClusterOutlined,
@@ -97,6 +100,7 @@ export default function AppSidebar() {
   const canShowMenuKey = useCallback(
     (key: string) => {
       if (key === LOGOUT_KEY) return true;
+      if (key === '/finance' && admin) return true;
       if (!admin) return false;
       return canAccessRoute(admin, key);
     },
@@ -114,6 +118,7 @@ export default function AppSidebar() {
       { key: '/settings', icon: 'setting', title: t('menu.settings'), dockLabel: 'Settings', inBottomDock: true },
       { key: '/groups', icon: 'groups', title: t('menu.groups') },
       { key: '/admin-roles', icon: 'roles', title: t('adminRoles.title', { defaultValue: 'Admin Roles' }) },
+      { key: '/finance', icon: 'finance', title: 'Finance & Billing' },
       { key: '/outbound', icon: 'outbound', title: t('menu.outbounds') },
       { key: '/routing', icon: 'routing', title: t('menu.routing') },
       { key: '/xray', icon: 'tool', title: t('menu.xray') },

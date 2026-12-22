@@ -482,9 +482,38 @@ func (a *SUBController) buildSubPageData(c *gin.Context) (PageData, bool) {
 	}
 	basePathStr := basePath.(string)
 	metadata := a.metadataForSubRequest(func() *SubService { return subReq }, subId, "")
+	brandTitle, brandSupport, _, _ := a.resolveOwnerBranding(subId)
+	if brandTitle != "" {
+		metadata.Title = brandTitle
+	}
+	if brandSupport != "" {
+		metadata.SupportURL = brandSupport
+	}
 	page := subReq.BuildPageData(subId, hostHeader, traffic, lastOnline, subs, emails, subURL, subJsonURL, subClashURL, basePathStr, metadata.Title, metadata.SupportURL)
 	page.SubAnnounce = metadata.Announce
 	return page, true
+}
+
+// resolveOwnerBranding loads ONLY the reseller's explicitly configured white-label
+// branding fields. It NEVER reads or exposes user.Username for security/privacy.
+func (a *SUBController) resolveOwnerBranding(subId string) (title, supportURL, logoURL, guideURL string) {
+	subId = strings.TrimSpace(subId)
+	if subId == "" {
+		return "", "", "", ""
+	}
+	db := database.GetDB()
+	if db == nil {
+		return "", "", "", ""
+	}
+	var rec model.ClientRecord
+	if err := db.Select("owner_admin_id").Where("sub_id = ? AND owner_admin_id > 0", subId).First(&rec).Error; err != nil {
+		return "", "", "", ""
+	}
+	var owner model.User
+	if err := db.Select("profile_title", "support_url", "brand_logo_url", "brand_guide_url").Where("id = ?", rec.OwnerAdminId).First(&owner).Error; err != nil {
+		return "", "", "", ""
+	}
+	return strings.TrimSpace(owner.ProfileTitle), strings.TrimSpace(owner.SupportURL), strings.TrimSpace(owner.BrandLogoURL), strings.TrimSpace(owner.BrandGuideURL)
 }
 
 func dedupeEmails(emails []string) []string {
@@ -724,6 +753,15 @@ func (a *SUBController) subPageContext(page PageData) map[string]any {
 	}
 	subUpdates, _ := a.settingService.GetSubUpdates()
 	updateHours, _ := strconv.Atoi(subUpdates)
+	brandTitle, brandSupport, brandLogo, brandGuide := a.resolveOwnerBranding(page.SId)
+	subTitle := page.SubTitle
+	if brandTitle != "" {
+		subTitle = brandTitle
+	}
+	subSupportUrl := page.SubSupportUrl
+	if brandSupport != "" {
+		subSupportUrl = brandSupport
+	}
 
 	return map[string]any{
 		"sId":           page.SId,
@@ -743,8 +781,10 @@ func (a *SUBController) subPageContext(page PageData) map[string]any {
 		"subJsonUrl":    page.SubJsonUrl,
 		"subClashUrl":   page.SubClashUrl,
 		"subFormat":     page.Format,
-		"subTitle":      page.SubTitle,
-		"subSupportUrl": page.SubSupportUrl,
+		"subTitle":      subTitle,
+		"subSupportUrl": subSupportUrl,
+		"brandLogoUrl":  brandLogo,
+		"brandGuideUrl": brandGuide,
 		"subUpdates":    updateHours,
 		"links":         page.Result,
 		"emails":        page.Emails,

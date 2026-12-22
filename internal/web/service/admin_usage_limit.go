@@ -3,8 +3,10 @@ package service
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
@@ -108,12 +110,53 @@ func (s *InboundService) SyncAndEnforceAdminUsageLimits() (bool, bool, error) {
 		return false, false, err
 	}
 
+	nowMs := time.Now().UnixMilli()
+	nowSec := time.Now().Unix()
 	var limitedUsers []model.User
 	if err := db.Model(&model.User{}).
-		Where("data_limit > 0 AND used_bytes >= data_limit").
+		Where("(data_limit > 0 AND used_bytes >= data_limit) OR (expire_at > 0 AND expire_at <= ?)", nowMs).
 		Find(&limitedUsers).Error; err != nil {
 		return false, false, err
 	}
+
+	// Send low-quota (>=85%) or expiring-soon (<=48h) Telegram warnings if bot is configured.
+	auditSvc := &AuditLogService{}
+	if token, chatIDs := auditSvc.telegramBotConfig(); token != "" && len(chatIDs) > 0 {
+		var warnCandidates []model.User
+		soonMs := nowMs + 48*3600*1000
+		if err := db.Model(&model.User{}).
+			Where("status = ? AND ((data_limit > 0 AND used_bytes * 100 >= data_limit * 85) OR (expire_at > 0 AND expire_at <= ?))", model.AdminStatusActive, soonMs).
+			Find(&warnCandidates).Error; err == nil {
+			for _, u := range warnCandidates {
+				if u.LowQuotaWarnedAt > 0 && nowSec-u.LowQuotaWarnedAt < 86400 {
+					continue
+				}
+				var msg string
+				if u.ExpireAt > 0 && u.ExpireAt <= nowMs {
+					msg = fmt.Sprintf("⛔ Reseller Expired: %s\nAccess has been locked.", u.Username)
+				} else if u.ExpireAt > 0 && u.ExpireAt <= soonMs {
+					hours := (u.ExpireAt - nowMs) / 3600000
+					msg = fmt.Sprintf("⏳ Reseller Expiring Soon: %s\nRemaining time: ~%dh", u.Username, max(hours, 1))
+				} else if u.DataLimit > 0 {
+					pct := (float64(u.UsedBytes) / float64(u.DataLimit)) * 100
+					msg = fmt.Sprintf("⚠️ Reseller Low Quota: %s\nUsed: %.1f%% of limit", u.Username, pct)
+				}
+				if msg == "" {
+					continue
+				}
+				for _, cid := range chatIDs {
+					_ = SendTelegramText(token, cid, msg)
+				}
+				if tid := strings.TrimSpace(u.TelegramID); tid != "" {
+					if _, parseErr := strconv.ParseInt(tid, 10, 64); parseErr == nil {
+						_ = SendTelegramText(token, tid, msg)
+					}
+				}
+				_ = db.Model(&model.User{}).Where("id = ?", u.Id).Update("low_quota_warned_at", nowSec).Error
+			}
+		}
+	}
+
 	if len(limitedUsers) == 0 {
 		return false, false, nil
 	}

@@ -236,6 +236,16 @@ func migrateResellerExtensionColumns() error {
 			}
 		}
 	}
+	if db.Migrator().HasTable(&model.AdminRole{}) {
+		for _, f := range []string{"PricePerGB", "PricePerAccount", "Currency"} {
+			if db.Migrator().HasColumn(&model.AdminRole{}, f) {
+				continue
+			}
+			if err := db.Migrator().AddColumn(&model.AdminRole{}, f); err != nil {
+				return fmt.Errorf("add admin_roles.%s: %w", f, err)
+			}
+		}
+	}
 	return nil
 }
 
@@ -258,6 +268,13 @@ func migrateUsersSchemaAdditive() error {
 		"Note",
 		"NotificationFiltersJSON",
 		"PermissionOverridesJSON",
+		"WalletEnabled",
+		"WalletBalance",
+		"Currency",
+		"ExpireAt",
+		"LowQuotaWarnedAt",
+		"BrandLogoURL",
+		"BrandGuideURL",
 		"CreatedAt",
 		"UpdatedAt",
 	}
@@ -399,6 +416,9 @@ func initModels() error {
 		return err
 	}
 	if err := migrateResellerExtensionColumns(); err != nil {
+		return err
+	}
+	if err := db.AutoMigrate(&model.AdminWalletTransaction{}, &model.AdminAuditLog{}); err != nil {
 		return err
 	}
 	if err := migrateClientKeepAliveRangeColumn(); err != nil {

@@ -20,9 +20,12 @@ type AdminRole struct {
 	PermissionsJSON string `json:"permissions" gorm:"column:permissions;type:text"`
 	LimitsJSON      string `json:"limits" gorm:"column:limits;type:text"`
 	FeaturesJSON    string `json:"features" gorm:"column:features;type:text"`
-	AccessJSON      string `json:"access" gorm:"column:access;type:text"`
-	CreatedAt       int64  `json:"createdAt" gorm:"autoCreateTime:milli"`
-	UpdatedAt       int64  `json:"updatedAt" gorm:"autoUpdateTime:milli"`
+	AccessJSON      string  `json:"access" gorm:"column:access;type:text"`
+	PricePerGB      float64 `json:"pricePerGb" gorm:"column:price_per_gb;default:0"`
+	PricePerAccount float64 `json:"pricePerAccount" gorm:"column:price_per_account;default:0"`
+	Currency        string  `json:"currency" gorm:"column:currency;default:IRT"`
+	CreatedAt       int64   `json:"createdAt" gorm:"autoCreateTime:milli"`
+	UpdatedAt       int64   `json:"updatedAt" gorm:"autoUpdateTime:milli"`
 }
 
 func (AdminRole) TableName() string { return "admin_roles" }

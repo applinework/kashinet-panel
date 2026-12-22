@@ -26,6 +26,7 @@ const ROUTE_TITLES: Record<string, string> = {
   '/hosts': 'Hosts',
   '/admins': 'Admins',
   '/admin-roles': 'Admin Roles',
+  '/finance': 'Finance & Billing',
   '/outbound': 'Outbounds',
   '/routing': 'Routing',
   '/settings': 'Panel Settings',

@@ -478,5 +478,11 @@ func (s *AutoBackupService) RunIfDue() error {
 	if err != nil {
 		logger.Warning("auto backup job failed:", err)
 	}
+	auditSvc := &AuditLogService{}
+	if auditSvc.IsAuditLogActive() {
+		if _, auditErr := auditSvc.ExportAndSendToTelegram(); auditErr != nil {
+			logger.Warning("audit log export to telegram failed:", auditErr)
+		}
+	}
 	return err
 }

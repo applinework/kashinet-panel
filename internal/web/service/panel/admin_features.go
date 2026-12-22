@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"strings"
+	"time"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
@@ -67,17 +68,21 @@ func adminRoleFeatureEnabledByID(db *gorm.DB, roleID int, key string) bool {
 }
 
 func EnforceLimitedAdminFeatures(user *model.User) error {
-	if !AdminIsLimited(user) {
+	if user == nil {
 		return nil
 	}
-
 	db := database.GetDB()
 	role, err := adminRoleForFeatures(db, user.RoleId)
 	if err != nil {
 		return nil
 	}
-
 	if role.OwnerRole {
+		return nil
+	}
+	if user.ExpireAt > 0 && time.Now().UnixMilli() >= user.ExpireAt {
+		return errors.New("admin account has expired")
+	}
+	if !AdminIsLimited(user) {
 		return nil
 	}
 
