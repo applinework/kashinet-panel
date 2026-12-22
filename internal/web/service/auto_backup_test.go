@@ -29,7 +29,7 @@ func TestKashiNetAutoBackupDualSnapshots(t *testing.T) {
 		Name:            "Backup Reseller Role",
 		Slug:            "backup-reseller-role",
 		OwnerRole:       false,
-		PermissionsJSON: `{}`,
+		PermissionsJSON: `{"users":{"view":"own","create":true,"update":"own"}}`,
 		LimitsJSON:      `{}`,
 		FeaturesJSON:    `{}`,
 		AccessJSON:      `{}`,
