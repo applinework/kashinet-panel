@@ -45,7 +45,7 @@ jobs:
           go mod tidy
           go build -trimpath -buildvcs=false -ldflags='-s -w' -o x-ui .
           go test -v ./internal/database/model/... ./internal/database -run 'TestKashiNetUpgradeMigration|TestAdminRole'
-          go test -v ./internal/web/service -run 'TestKashiNetReseller|TestKashiNetAutoBackup|TestKashiNetBulkTransfer|TestKashiNetAuditLog|TestKashiNetOpenVPN|TestKashiNetOps'
+          go test -v ./internal/web/service -run 'TestKashiNetReseller|TestKashiNetAutoBackup|TestKashiNetBulkTransfer|TestKashiNetAuditLog|TestKashiNetOpenVPN|TestKashiNetOps|TestKashiNetDeviceMonitor'
           tar -czf heimdall-custom-linux-amd64.tar.gz x-ui upgrade-inplace.sh
 
       - name: Upload Release Artifact

@@ -15,6 +15,10 @@ type OpenVPNInbound struct {
 	ShareAddrStrategy string `json:"shareAddrStrategy" gorm:"column:share_addr_strategy;default:'default'"`
 	ShareAddr         string `json:"shareAddr" gorm:"column:share_addr"`
 	SharePort         int    `json:"sharePort" gorm:"column:share_port;default:0"`
+	BackupEndpoints   string `json:"backupEndpoints" gorm:"column:backup_endpoints;type:text"`
+	CFZoneID          string `json:"cfZoneId" gorm:"column:cf_zone_id"`
+	CFRecordName      string `json:"cfRecordName" gorm:"column:cf_record_name"`
+	CFAPIToken        string `json:"-" gorm:"column:cf_api_token"`
 	Subnet            string `json:"subnet" gorm:"default:'10.19.1.0/24'"`
 	DNS1              string `json:"dns1" gorm:"default:'1.1.1.1'"`
 	DNS2              string `json:"dns2" gorm:"default:'8.8.8.8'"`
@@ -39,6 +43,7 @@ type OpenVPNInboundClient struct {
 	Id         int    `json:"id" gorm:"primaryKey;autoIncrement"`
 	InboundId  int    `json:"inboundId" gorm:"column:inbound_id;index;not null"`
 	Name       string `json:"name" gorm:"not null"`
+	SubToken   string `json:"subToken" gorm:"column:sub_token;index"`
 	Remark     string `json:"remark"`
 	Enabled    bool   `json:"enabled" gorm:"default:true"`
 	ExpiryTime int64  `json:"expiryTime" gorm:"column:expiry_time;default:0"` // unix milli, 0 = unlimited

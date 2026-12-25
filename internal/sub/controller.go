@@ -376,6 +376,11 @@ func (a *SUBController) initRouter(g *gin.RouterGroup) {
 	gLink.HEAD(":subid", a.subs)
 	gLink.GET(":subid/hwid-status", a.hwidStatus)
 	gLink.HEAD(":subid/hwid-status", a.hwidStatus)
+	gLink.POST(":subid/device-event", a.recordDeviceEvent)
+	gLink.GET(":subid/ovpn", a.serveOpenVPNSubProfile)
+	if strings.Trim(a.subPath, "/") != "" {
+		g.GET("/sub-ovpn/:token", setNoCacheHeaders, a.serveOpenVPNSubProfileByToken)
+	}
 	if a.jsonEnabled {
 		gJson := g.Group(a.subJsonPath, setNoCacheHeaders)
 		gJson.GET(":subid", a.subJsons)
@@ -615,6 +620,64 @@ func (a *SUBController) recordSubscriptionFetch(c *gin.Context) {
 	if err := a.subService.RecordSubscriptionFetch(c.Param("subid")); err != nil {
 		logger.Warning("Failed to record subscription fetch:", err)
 	}
+	(&service.DeviceMonitorService{}).RecordSubEvent(c.Param("subid"), "sub_fetch", a.resolveSubClientIP(c), c.Request.Header, "", "", "")
+}
+
+func (a *SUBController) resolveSubClientIP(c *gin.Context) string {
+	if c == nil || c.Request == nil {
+		return ""
+	}
+	if cf := strings.TrimSpace(c.GetHeader("CF-Connecting-IP")); cf != "" {
+		return cf
+	}
+	if xr := strings.TrimSpace(c.GetHeader("X-Real-IP")); xr != "" {
+		return xr
+	}
+	if xf := strings.TrimSpace(c.GetHeader("X-Forwarded-For")); xf != "" {
+		return strings.TrimSpace(strings.Split(xf, ",")[0])
+	}
+	return c.ClientIP()
+}
+
+func (a *SUBController) recordDeviceEvent(c *gin.Context) {
+	var req struct {
+		EventType       string `json:"eventType"`
+		Model           string `json:"model"`
+		Platform        string `json:"platform"`
+		PlatformVersion string `json:"platformVersion"`
+	}
+	_ = c.ShouldBindJSON(&req)
+	ev := req.EventType
+	if ev != "config_copy" {
+		ev = "sub_page_open"
+	}
+	(&service.DeviceMonitorService{}).RecordSubEvent(c.Param("subid"), ev, a.resolveSubClientIP(c), c.Request.Header, req.Model, req.Platform, req.PlatformVersion)
+	c.JSON(http.StatusOK, gin.H{"ok": true})
+}
+
+func (a *SUBController) serveOpenVPNSubProfile(c *gin.Context) {
+	token := strings.TrimSpace(c.Query("token"))
+	if token == "" {
+		c.Status(http.StatusNotFound)
+		return
+	}
+	profile, err := (&service.OpenVPNInboundService{}).GetClientOVPNByToken(token, c.Request.Host)
+	if err != nil || profile == nil {
+		c.Status(http.StatusNotFound)
+		return
+	}
+	c.Header("Content-Disposition", `attachment; filename="`+profile.Filename+`"`)
+	c.Data(http.StatusOK, "application/x-openvpn-profile; charset=utf-8", []byte(profile.Content))
+}
+
+func (a *SUBController) serveOpenVPNSubProfileByToken(c *gin.Context) {
+	profile, err := (&service.OpenVPNInboundService{}).GetClientOVPNByToken(c.Param("token"), c.Request.Host)
+	if err != nil || profile == nil {
+		c.Status(http.StatusNotFound)
+		return
+	}
+	c.Header("Content-Disposition", `attachment; filename="`+profile.Filename+`"`)
+	c.Data(http.StatusOK, "application/x-openvpn-profile; charset=utf-8", []byte(profile.Content))
 }
 
 func shouldAutoServeClash(autoDetect, clashEnabled, wantsHTML bool, userAgent string, userAgentRegex *regexp.Regexp) bool {
@@ -736,8 +799,12 @@ func (a *SUBController) serveSubPage(c *gin.Context, basePath string, page PageD
 	)
 	escapedBase := jsEscape.Replace(basePath)
 
+	c.Header("Accept-CH", "Sec-CH-UA-Model, Sec-CH-UA-Platform, Sec-CH-UA-Platform-Version")
+	(&service.DeviceMonitorService{}).RecordSubEvent(page.SubId, "sub_page_open", a.resolveSubClientIP(c), c.Request.Header, "", "", "")
+
+	telemetryJS := `(function(){try{var p=location.pathname.replace(/\/+$/,'')+'/device-event';function s(ev,m,pl,pv){fetch(p,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({eventType:ev,model:m||'',platform:pl||'',platformVersion:pv||''})}).catch(function(){});}if(navigator.userAgentData&&navigator.userAgentData.getHighEntropyValues){navigator.userAgentData.getHighEntropyValues(['model','platform','platformVersion']).then(function(d){s('sub_page_open',d.model,d.platform,d.platformVersion);}).catch(function(){});}document.addEventListener('copy',function(){s('config_copy','','','');});}catch(e){}})();`
 	inject := []byte(`<script>window.X_UI_BASE_PATH="` + escapedBase + `";` +
-		`window.__SUB_PAGE_DATA__=` + string(subDataJSON) + `;</script></head>`)
+		`window.__SUB_PAGE_DATA__=` + string(subDataJSON) + `;` + telemetryJS + `</script></head>`)
 	out := bytes.Replace(body, []byte("</head>"), inject, 1)
 
 	c.Data(http.StatusOK, "text/html; charset=utf-8", out)

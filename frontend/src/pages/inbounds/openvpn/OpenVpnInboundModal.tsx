@@ -47,6 +47,10 @@ interface OpenVpnInboundRow {
   shareAddrStrategy: 'default' | 'listen' | 'custom';
   shareAddr: string;
   sharePort: number;
+  backupEndpoints: string;
+  cfZoneId: string;
+  cfRecordName: string;
+  hasCfToken: boolean;
   subnet: string;
   dns1: string;
   dns2: string;
@@ -61,6 +65,7 @@ interface OpenVpnClientRow {
   id: number;
   inboundId: number;
   name: string;
+  subToken?: string;
   remark: string;
   enabled: boolean;
   expiryTime: number;
@@ -142,6 +147,10 @@ export default function OpenVpnInboundModal({ open, onClose }: OpenVpnInboundMod
       shareAddrStrategy: 'default',
       shareAddr: '',
       sharePort: 0,
+      backupEndpoints: '',
+      cfZoneId: '',
+      cfRecordName: '',
+      cfApiToken: '',
       subnet: '',
       dns1: '1.1.1.1',
       dns2: '8.8.8.8',
@@ -162,6 +171,10 @@ export default function OpenVpnInboundModal({ open, onClose }: OpenVpnInboundMod
       shareAddrStrategy: row.shareAddrStrategy || 'default',
       shareAddr: row.shareAddr || '',
       sharePort: row.sharePort || 0,
+      backupEndpoints: row.backupEndpoints || '',
+      cfZoneId: row.cfZoneId || '',
+      cfRecordName: row.cfRecordName || '',
+      cfApiToken: '',
       subnet: row.subnet || '',
       dns1: row.dns1 || '1.1.1.1',
       dns2: row.dns2 || '8.8.8.8',
@@ -463,6 +476,26 @@ export default function OpenVpnInboundModal({ open, onClose }: OpenVpnInboundMod
               </Col>
             </Row>
           )}
+          <Form.Item name="backupEndpoints" label={L('آدرس‌های بکاپ تانل (Multi-Remote Failover — هر خط یک ip:port)', 'Backup tunnel remotes (one ip:port per line)')}>
+            <Input.TextArea rows={2} placeholder={'185.20.30.40:1194\nbackup.example.com:443'} />
+          </Form.Item>
+          <Row gutter={12}>
+            <Col span={8}>
+              <Form.Item name="cfRecordName" label={L('دامنه DNS تانل (Cloudflare)', 'CF Tunnel Domain')}>
+                <Input placeholder="ovpn.example.com" />
+              </Form.Item>
+            </Col>
+            <Col span={8}>
+              <Form.Item name="cfZoneId" label="CF Zone ID">
+                <Input placeholder="zone id" />
+              </Form.Item>
+            </Col>
+            <Col span={8}>
+              <Form.Item name="cfApiToken" label="CF API Token">
+                <Input.Password placeholder={editing?.hasCfToken ? '••••••••' : 'Bearer token'} />
+              </Form.Item>
+            </Col>
+          </Row>
           <Row gutter={12}>
             <Col span={8}>
               <Form.Item name="subnet" label={L('ساب‌نت (اختیاری)', 'Subnet (optional)')}>
@@ -534,6 +567,18 @@ export default function OpenVpnInboundModal({ open, onClose }: OpenVpnInboundMod
                     {L('دانلود', 'Download')}
                   </Button>
                   <Button size="small" icon={<CopyOutlined />} onClick={() => void fetchProfile(c.id, true)} />
+                  {c.subToken && (
+                    <Button
+                      size="small"
+                      onClick={async () => {
+                        const url = `${window.location.origin}/sub-ovpn/${c.subToken}`;
+                        await navigator.clipboard.writeText(url);
+                        messageApi.success(L('لینک ساب .ovpn کپی شد', 'Sub URL copied'));
+                      }}
+                    >
+                      {L('لینک ساب', 'Sub URL')}
+                    </Button>
+                  )}
                   <Popconfirm title={L('حذف کاربر؟', 'Delete client?')} onConfirm={() => void deleteClient(c)}>
                     <Button size="small" danger icon={<DeleteOutlined />} />
                   </Popconfirm>

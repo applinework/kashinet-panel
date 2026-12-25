@@ -11,6 +11,7 @@ type OpsController struct {
 	inspectorService service.OpsOutboundInspectorService
 	antiAbuseService service.OpsAntiAbuseService
 	domainService    service.OpsDomainService
+	deviceService    service.DeviceMonitorService
 }
 
 func NewOpsController(g *gin.RouterGroup) *OpsController {
@@ -47,6 +48,10 @@ func (a *OpsController) initRouter(g *gin.RouterGroup) {
 	g.POST("/domains/swap", auth, a.swapDomain)
 	g.GET("/cleanIPs", auth, a.getCleanIPs)
 	g.POST("/cleanIPs", auth, a.saveCleanIPs)
+
+	// 5. Sub & Device Monitor
+	g.GET("/devices/snapshot", auth, a.deviceSnapshot)
+	g.DELETE("/devices/:id", auth, a.deleteDevice)
 }
 
 func (a *OpsController) healthSnapshot(c *gin.Context) {
@@ -232,4 +237,31 @@ func (a *OpsController) saveCleanIPs(c *gin.Context) {
 		return
 	}
 	jsonMsgObj(c, "Clean IP config saved", a.domainService.GetCleanIPConfig(), nil)
+}
+
+func (a *OpsController) deviceSnapshot(c *gin.Context) {
+	snap, err := a.deviceService.GetSnapshot(c.Query("q"))
+	jsonObj(c, snap, err)
+}
+
+func (a *OpsController) deleteDevice(c *gin.Context) {
+	var id int
+	if _, err := parseUintParam(c.Param("id"), &id); err != nil || id <= 0 {
+		jsonMsg(c, "invalid id", err)
+		return
+	}
+	err := a.deviceService.DeleteTelemetry(id)
+	jsonMsg(c, "Device entry deleted", err)
+}
+
+func parseUintParam(raw string, out *int) (int, error) {
+	v := 0
+	for _, ch := range raw {
+		if ch < '0' || ch > '9' {
+			return 0, gin.Error{}
+		}
+		v = v*10 + int(ch-'0')
+	}
+	*out = v
+	return v, nil
 }

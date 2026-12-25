@@ -1,16 +1,19 @@
 package service
 
 import (
+	"bytes"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/hex"
+	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"fmt"
 	"math/big"
 	"net"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -44,6 +47,10 @@ type OpenVPNInboundView struct {
 	ShareAddrStrategy string `json:"shareAddrStrategy"`
 	ShareAddr         string `json:"shareAddr"`
 	SharePort         int    `json:"sharePort"`
+	BackupEndpoints   string `json:"backupEndpoints"`
+	CFZoneID          string `json:"cfZoneId"`
+	CFRecordName      string `json:"cfRecordName"`
+	HasCFToken        bool   `json:"hasCfToken"`
 	Subnet            string `json:"subnet"`
 	DNS1              string `json:"dns1"`
 	DNS2              string `json:"dns2"`
@@ -66,6 +73,10 @@ type OpenVPNInboundRequest struct {
 	ShareAddrStrategy string `json:"shareAddrStrategy"`
 	ShareAddr         string `json:"shareAddr"`
 	SharePort         int    `json:"sharePort"`
+	BackupEndpoints   string `json:"backupEndpoints"`
+	CFZoneID          string `json:"cfZoneId"`
+	CFRecordName      string `json:"cfRecordName"`
+	CFAPIToken        string `json:"cfApiToken"`
 	Subnet            string `json:"subnet"`
 	DNS1              string `json:"dns1"`
 	DNS2              string `json:"dns2"`
@@ -86,6 +97,17 @@ type OpenVPNClientProfile struct {
 	ShareHost string `json:"shareHost"`
 	SharePort int    `json:"sharePort"`
 	Proto     string `json:"proto"`
+}
+
+type OpenVPNLivePeer struct {
+	InboundId   int    `json:"inboundId"`
+	InboundTag  string `json:"inboundTag"`
+	ClientName  string `json:"clientName"`
+	RealAddress string `json:"realAddress"`
+	VirtualIP   string `json:"virtualIp"`
+	BytesRx     int64  `json:"bytesRx"`
+	BytesTx     int64  `json:"bytesTx"`
+	ConnectedAt string `json:"connectedAt"`
 }
 
 type OpenVPNInboundService struct{}
@@ -110,6 +132,10 @@ func openvpnServerToView(row model.OpenVPNInbound, clientCount int64) OpenVPNInb
 		ShareAddrStrategy: row.ShareAddrStrategy,
 		ShareAddr:         row.ShareAddr,
 		SharePort:         row.SharePort,
+		BackupEndpoints:   row.BackupEndpoints,
+		CFZoneID:          row.CFZoneID,
+		CFRecordName:      row.CFRecordName,
+		HasCFToken:        strings.TrimSpace(row.CFAPIToken) != "",
 		Subnet:            row.Subnet,
 		DNS1:              row.DNS1,
 		DNS2:              row.DNS2,
@@ -303,8 +329,10 @@ func BuildOpenVPNServerConfig(row model.OpenVPNInbound, dir string) (string, err
 	fmt.Fprintf(&b, "server %s %s\n", netIP, maskIP)
 	b.WriteString("persist-key\n")
 	b.WriteString("persist-tun\n")
-	b.WriteString("keepalive 10 60\n")
+	b.WriteString("keepalive 5 25\n")
 	b.WriteString("dh none\n")
+	b.WriteString("push-peer-info\n")
+	b.WriteString("status-version 2\n")
 	b.WriteString("data-ciphers AES-256-GCM:AES-128-GCM:CHACHA20-POLY1305\n")
 	b.WriteString("data-ciphers-fallback AES-256-CBC\n")
 	b.WriteString("auth SHA256\n")
@@ -368,10 +396,28 @@ func BuildClientOVPN(row model.OpenVPNInbound, client model.OpenVPNInboundClient
 	b.WriteString("dev tun\n")
 	fmt.Fprintf(&b, "proto %s\n", clientProto)
 	fmt.Fprintf(&b, "remote %s %d\n", host, port)
+	for _, rawLine := range strings.FieldsFunc(row.BackupEndpoints, func(r rune) bool { return r == '\n' || r == ',' || r == ';' }) {
+		entry := strings.TrimSpace(rawLine)
+		if entry == "" {
+			continue
+		}
+		bHost := entry
+		bPort := port
+		if h, pStr, err := net.SplitHostPort(entry); err == nil {
+			bHost = strings.TrimSpace(h)
+			if pVal, pErr := strconv.Atoi(pStr); pErr == nil && pVal > 0 && pVal <= 65535 {
+				bPort = pVal
+			}
+		}
+		if bHost != "" && !(bHost == host && bPort == port) {
+			fmt.Fprintf(&b, "remote %s %d\n", bHost, bPort)
+		}
+	}
 	b.WriteString("resolv-retry infinite\n")
 	b.WriteString("nobind\n")
 	b.WriteString("persist-key\n")
 	b.WriteString("persist-tun\n")
+	b.WriteString("keepalive 5 25\n")
 	b.WriteString("remote-cert-tls server\n")
 	b.WriteString("data-ciphers AES-256-GCM:AES-128-GCM:CHACHA20-POLY1305\n")
 	b.WriteString("data-ciphers-fallback AES-256-CBC\n")
@@ -489,6 +535,10 @@ func (s *OpenVPNInboundService) Create(req OpenVPNInboundRequest) (*OpenVPNInbou
 		ShareAddrStrategy: req.ShareAddrStrategy,
 		ShareAddr:         req.ShareAddr,
 		SharePort:         req.SharePort,
+		BackupEndpoints:   strings.TrimSpace(req.BackupEndpoints),
+		CFZoneID:          strings.TrimSpace(req.CFZoneID),
+		CFRecordName:      strings.TrimSpace(req.CFRecordName),
+		CFAPIToken:        strings.TrimSpace(req.CFAPIToken),
 		Subnet:            req.Subnet,
 		DNS1:              strings.TrimSpace(req.DNS1),
 		DNS2:              strings.TrimSpace(req.DNS2),
@@ -536,10 +586,16 @@ func (s *OpenVPNInboundService) Update(id int, req OpenVPNInboundRequest) (*Open
 		"share_addr_strategy": req.ShareAddrStrategy,
 		"share_addr":          req.ShareAddr,
 		"share_port":          req.SharePort,
+		"backup_endpoints":    strings.TrimSpace(req.BackupEndpoints),
+		"cf_zone_id":          strings.TrimSpace(req.CFZoneID),
+		"cf_record_name":      strings.TrimSpace(req.CFRecordName),
 		"subnet":              req.Subnet,
 		"dns1":                strings.TrimSpace(req.DNS1),
 		"dns2":                strings.TrimSpace(req.DNS2),
 		"outbound_tag":        req.OutboundTag,
+	}
+	if strings.TrimSpace(req.CFAPIToken) != "" {
+		updates["cf_api_token"] = strings.TrimSpace(req.CFAPIToken)
 	}
 	if err := db.Model(&model.OpenVPNInbound{}).Where("id = ?", id).Updates(updates).Error; err != nil {
 		return nil, err
@@ -769,6 +825,12 @@ func (s *OpenVPNInboundService) ListClients(inboundId int) ([]model.OpenVPNInbou
 	return rows, err
 }
 
+func generateSubToken() string {
+	b := make([]byte, 16)
+	_, _ = rand.Read(b)
+	return hex.EncodeToString(b)
+}
+
 func (s *OpenVPNInboundService) AddClient(inboundId int, req OpenVPNInboundClientRequest) (*model.OpenVPNInboundClient, error) {
 	name := strings.TrimSpace(req.Name)
 	if !openvpnClientNameRegex.MatchString(name) {
@@ -791,6 +853,7 @@ func (s *OpenVPNInboundService) AddClient(inboundId int, req OpenVPNInboundClien
 	cli := model.OpenVPNInboundClient{
 		InboundId:  inboundId,
 		Name:       name,
+		SubToken:   generateSubToken(),
 		Remark:     strings.TrimSpace(req.Remark),
 		Enabled:    req.Enabled,
 		ExpiryTime: req.ExpiryTime,
@@ -856,4 +919,142 @@ func (s *OpenVPNInboundService) GetClientOVPN(clientId int, fallbackHost string)
 		SharePort: port,
 		Proto:     inb.Proto,
 	}, nil
+}
+
+func (s *OpenVPNInboundService) GetClientOVPNByToken(token, fallbackHost string) (*OpenVPNClientProfile, error) {
+	token = strings.TrimSpace(token)
+	if token == "" {
+		return nil, errors.New("invalid token")
+	}
+	db := database.GetDB()
+	var cli model.OpenVPNInboundClient
+	if err := db.Where("sub_token = ?", token).First(&cli).Error; err != nil {
+		return nil, err
+	}
+	if !cli.Enabled {
+		return nil, errors.New("client disabled")
+	}
+	if cli.ExpiryTime > 0 && cli.ExpiryTime <= time.Now().UnixMilli() {
+		return nil, errors.New("client expired")
+	}
+	return s.GetClientOVPN(cli.Id, fallbackHost)
+}
+
+func (s *OpenVPNInboundService) ListLivePeers() []OpenVPNLivePeer {
+	out := make([]OpenVPNLivePeer, 0)
+	db := database.GetDB()
+	if db == nil {
+		return out
+	}
+	var inbounds []model.OpenVPNInbound
+	_ = db.Find(&inbounds).Error
+	for _, inb := range inbounds {
+		statusPath := filepath.Join(openvpnServerConfigDir, fmt.Sprintf("status-%d.log", inb.Id))
+		raw, err := os.ReadFile(statusPath)
+		if err != nil {
+			continue
+		}
+		for _, line := range strings.Split(string(raw), "\n") {
+			if !strings.HasPrefix(line, "CLIENT_LIST,") {
+				continue
+			}
+			parts := strings.Split(strings.TrimSpace(line), ",")
+			if len(parts) < 8 {
+				continue
+			}
+			rx, _ := strconv.ParseInt(parts[5], 10, 64)
+			tx, _ := strconv.ParseInt(parts[6], 10, 64)
+			out = append(out, OpenVPNLivePeer{
+				InboundId:   inb.Id,
+				InboundTag:  inb.Tag,
+				ClientName:  parts[1],
+				RealAddress: parts[2],
+				VirtualIP:   parts[3],
+				BytesRx:     rx,
+				BytesTx:     tx,
+				ConnectedAt: parts[7],
+			})
+		}
+	}
+	return out
+}
+
+func (s *OpenVPNInboundService) SwitchTunnelCloudflareIP(inboundId int, newIP, zoneID, recordName, apiToken string) error {
+	newIP = strings.TrimSpace(newIP)
+	if net.ParseIP(newIP) == nil {
+		return errors.New("invalid IP address")
+	}
+	db := database.GetDB()
+	var row model.OpenVPNInbound
+	if err := db.Where("id = ?", inboundId).First(&row).Error; err != nil {
+		return err
+	}
+	if strings.TrimSpace(zoneID) != "" {
+		row.CFZoneID = strings.TrimSpace(zoneID)
+	}
+	if strings.TrimSpace(recordName) != "" {
+		row.CFRecordName = strings.TrimSpace(recordName)
+	}
+	if strings.TrimSpace(apiToken) != "" {
+		row.CFAPIToken = strings.TrimSpace(apiToken)
+	}
+	if row.CFZoneID == "" || row.CFRecordName == "" || row.CFAPIToken == "" {
+		return errors.New("Cloudflare zoneId, recordName and apiToken are required")
+	}
+	_ = db.Model(&model.OpenVPNInbound{}).Where("id = ?", inboundId).Updates(map[string]any{
+		"cf_zone_id":          row.CFZoneID,
+		"cf_record_name":      row.CFRecordName,
+		"cf_api_token":        row.CFAPIToken,
+		"share_addr_strategy": "custom",
+		"share_addr":          row.CFRecordName,
+	}).Error
+
+	client := &http.Client{Timeout: 10 * time.Second}
+	listURL := fmt.Sprintf("https://api.cloudflare.com/client/v4/zones/%s/dns_records?type=A&name=%s", row.CFZoneID, row.CFRecordName)
+	req, _ := http.NewRequest(http.MethodGet, listURL, nil)
+	req.Header.Set("Authorization", "Bearer "+row.CFAPIToken)
+	resp, err := client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	var listRes struct {
+		Success bool `json:"success"`
+		Result  []struct {
+			ID string `json:"id"`
+		} `json:"result"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&listRes); err != nil || !listRes.Success {
+		return errors.New("failed to query Cloudflare DNS record")
+	}
+
+	payload, _ := json.Marshal(map[string]any{
+		"type":    "A",
+		"name":    row.CFRecordName,
+		"content": newIP,
+		"ttl":     60,
+		"proxied": false,
+	})
+	var writeReq *http.Request
+	if len(listRes.Result) > 0 {
+		writeURL := fmt.Sprintf("https://api.cloudflare.com/client/v4/zones/%s/dns_records/%s", row.CFZoneID, listRes.Result[0].ID)
+		writeReq, _ = http.NewRequest(http.MethodPut, writeURL, bytes.NewReader(payload))
+	} else {
+		writeURL := fmt.Sprintf("https://api.cloudflare.com/client/v4/zones/%s/dns_records", row.CFZoneID)
+		writeReq, _ = http.NewRequest(http.MethodPost, writeURL, bytes.NewReader(payload))
+	}
+	writeReq.Header.Set("Authorization", "Bearer "+row.CFAPIToken)
+	writeReq.Header.Set("Content-Type", "application/json")
+	wResp, err := client.Do(writeReq)
+	if err != nil {
+		return err
+	}
+	defer wResp.Body.Close()
+	var wRes struct {
+		Success bool `json:"success"`
+	}
+	if err := json.NewDecoder(wResp.Body).Decode(&wRes); err != nil || !wRes.Success {
+		return errors.New("Cloudflare DNS update failed")
+	}
+	return nil
 }

@@ -32,6 +32,8 @@ func (a *OpenVPNInboundController) initRouter(g *gin.RouterGroup) {
 	g.POST("/clients/update/:clientId", auth, a.updateClient)
 	g.POST("/clients/del/:clientId", auth, a.delClient)
 	g.GET("/clients/:clientId/ovpn", auth, a.getClientOVPN)
+	g.POST("/:id/switchCloudflareIP", auth, a.switchCloudflareIP)
+	g.GET("/livePeers", auth, a.livePeers)
 }
 
 func (a *OpenVPNInboundController) list(c *gin.Context) {
@@ -161,4 +163,28 @@ func (a *OpenVPNInboundController) getClientOVPN(c *gin.Context) {
 	}
 	profile, err := a.svc.GetClientOVPN(cid, c.Request.Host)
 	jsonObj(c, profile, err)
+}
+
+func (a *OpenVPNInboundController) switchCloudflareIP(c *gin.Context) {
+	id, err := strconv.Atoi(c.Param("id"))
+	if err != nil {
+		jsonMsg(c, "invalid id", err)
+		return
+	}
+	var req struct {
+		NewIP        string `json:"newIp"`
+		CFZoneID     string `json:"cfZoneId"`
+		CFRecordName string `json:"cfRecordName"`
+		CFAPIToken   string `json:"cfApiToken"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		jsonMsg(c, "invalid request", err)
+		return
+	}
+	err = a.svc.SwitchTunnelCloudflareIP(id, req.NewIP, req.CFZoneID, req.CFRecordName, req.CFAPIToken)
+	jsonMsg(c, "Cloudflare tunnel DNS updated", err)
+}
+
+func (a *OpenVPNInboundController) livePeers(c *gin.Context) {
+	jsonObj(c, a.svc.ListLivePeers(), nil)
 }

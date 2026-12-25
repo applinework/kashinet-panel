@@ -23,6 +23,7 @@ import {
   CheckCircleOutlined,
   DeleteOutlined,
   GlobalOutlined,
+  MobileOutlined,
   RadarChartOutlined,
   ReloadOutlined,
   SafetyCertificateOutlined,
@@ -166,6 +167,63 @@ type CleanIPConfig = {
   cleanIps: string[];
 };
 
+type SubDeviceTelemetry = {
+  id: number;
+  subId: string;
+  eventType: string;
+  appName: string;
+  deviceModel: string;
+  deviceOs: string;
+  osVersion: string;
+  hasHwid: boolean;
+  lastIp: string;
+  isp: string;
+  countryCode: string;
+  copiedConfig: boolean;
+  fetchCount: number;
+  lastSeen: number;
+};
+
+type LiveConnectionView = {
+  ip: string;
+  source: 'sub_verified' | 'copied_direct';
+  deviceModel: string;
+  deviceOs: string;
+  appName: string;
+  isp: string;
+  countryCode: string;
+};
+
+type DeviceMonitorUserRow = {
+  subId: string;
+  emails: string[];
+  subDevices: SubDeviceTelemetry[];
+  liveConnections: LiveConnectionView[];
+  liveCount: number;
+  subDeviceCount: number;
+  copiedCount: number;
+};
+
+type OpenVPNLivePeer = {
+  inboundId: number;
+  inboundTag: string;
+  clientName: string;
+  realAddress: string;
+  virtualIp: string;
+  bytesRx: number;
+  bytesTx: number;
+  connectedAt: string;
+};
+
+type DeviceMonitorSnapshot = {
+  totalSubDevices: number;
+  totalLiveIps: number;
+  totalCopiedDirectConnections: number;
+  multiDeviceUsers: number;
+  users: DeviceMonitorUserRow[];
+  openvpnLivePeers: OpenVPNLivePeer[];
+};
+
 function fmtBytes(b: number): string {
   if (!b || b <= 0) return '0 B';
   const units = ['B', 'KB', 'MB', 'GB', 'TB'];
@@ -197,19 +255,23 @@ export default function OpsPage() {
   const [newDomainForm] = Form.useForm();
   const [swapForm] = Form.useForm();
   const [cleanIPForm] = Form.useForm();
+  const [devices, setDevices] = useState<DeviceMonitorSnapshot | null>(null);
+  const [deviceQuery, setDeviceQuery] = useState('');
 
   const [loading, setLoading] = useState(false);
 
   const loadAll = useCallback(async () => {
     setLoading(true);
     try {
-      const [hRes, bRes, aRes, dRes, cRes] = await Promise.all([
+      const [hRes, bRes, aRes, dRes, cRes, devRes] = await Promise.all([
         HttpUtil.get('/panel/api/ops/health/snapshot') as Promise<ApiMsg<HealthSnapshot>>,
         HttpUtil.get('/panel/api/ops/balancers') as Promise<ApiMsg<BalancerView[]>>,
         HttpUtil.get('/panel/api/ops/abuse/snapshot') as Promise<ApiMsg<AbuseSnapshot>>,
         HttpUtil.get('/panel/api/ops/domains') as Promise<ApiMsg<DomainEntry[]>>,
         HttpUtil.get('/panel/api/ops/cleanIPs') as Promise<ApiMsg<CleanIPConfig>>,
+        HttpUtil.get(`/panel/api/ops/devices/snapshot?q=${encodeURIComponent(deviceQuery)}`) as Promise<ApiMsg<DeviceMonitorSnapshot>>,
       ]);
+      if (devRes?.obj) setDevices(devRes.obj);
       if (hRes?.obj) {
         setHealth(hRes.obj);
         failoverForm.setFieldsValue(hRes.obj.failover);
@@ -234,7 +296,7 @@ export default function OpsPage() {
     } finally {
       setLoading(false);
     }
-  }, [abuseForm, cleanIPForm, failoverForm, inspectTag]);
+  }, [abuseForm, cleanIPForm, deviceQuery, failoverForm, inspectTag]);
 
   useEffect(() => {
     void loadAll();
@@ -407,8 +469,116 @@ export default function OpsPage() {
       </Row>
 
       <Tabs
-        defaultActiveKey="health"
+        defaultActiveKey="devices"
         items={[
+          {
+            key: 'devices',
+            label: (
+              <span>
+                <MobileOutlined /> {isFa ? 'مانیتورینگ ساب و دستگاه‌ها' : 'Sub & Device Monitor'}
+              </span>
+            ),
+            children: (
+              <Space direction="vertical" style={{ width: '100%' }} size="middle">
+                <Row gutter={[12, 12]}>
+                  <Col xs={12} md={6}><Card size="small"><Text type="secondary">{isFa ? 'دستگاه‌های لینک ساب' : 'Sub Devices'}</Text><Title level={3} style={{ margin: 0 }}>{devices?.totalSubDevices ?? 0}</Title></Card></Col>
+                  <Col xs={12} md={6}><Card size="small"><Text type="secondary">{isFa ? 'اتصالات زنده فعلی' : 'Live IPs'}</Text><Title level={3} style={{ margin: 0 }}>{devices?.totalLiveIps ?? 0}</Title></Card></Col>
+                  <Col xs={12} md={6}><Card size="small"><Text type="secondary">{isFa ? 'کانفیگ کپی‌شده (خارج از ساب)' : 'Copied Direct'}</Text><Title level={3} style={{ margin: 0, color: (devices?.totalCopiedDirectConnections ?? 0) > 0 ? '#ff4d4f' : undefined }}>{devices?.totalCopiedDirectConnections ?? 0}</Title></Card></Col>
+                  <Col xs={12} md={6}><Card size="small"><Text type="secondary">{isFa ? 'کاربران چنددستگاهی' : 'Multi-Device Users'}</Text><Title level={3} style={{ margin: 0 }}>{devices?.multiDeviceUsers ?? 0}</Title></Card></Col>
+                </Row>
+                <Card
+                  size="small"
+                  title={isFa ? 'تفکیک دقیق دستگاه‌های ساب و کانفیگ‌های کپی‌شده مستقیم' : 'Exact Device Breakdown (Sub vs Copied Config)'}
+                  extra={
+                    <Input.Search
+                      allowClear
+                      placeholder={isFa ? 'جستجو با ایمیل یا subId...' : 'Search email / subId...'}
+                      style={{ width: 240 }}
+                      onSearch={(v) => {
+                        setDeviceQuery(v);
+                        void loadAll();
+                      }}
+                    />
+                  }
+                >
+                  <Table
+                    size="small"
+                    rowKey="subId"
+                    dataSource={devices?.users || []}
+                    columns={[
+                      {
+                        title: isFa ? 'کاربر' : 'Client',
+                        render: (_, r) => (
+                          <div>
+                            <strong>{(r.emails || []).join(', ') || r.subId}</strong>
+                            <div><Text type="secondary" style={{ fontSize: 11 }}>{r.subId}</Text></div>
+                          </div>
+                        ),
+                      },
+                      {
+                        title: isFa ? 'دستگاه‌های واردکننده ساب (مدل دقیق)' : 'Sub Devices (Exact Model)',
+                        render: (_, r) =>
+                          (r.subDevices || []).length === 0 ? (
+                            <Tag>{isFa ? 'هیچ درخواستی روی ساب ثبت نشده' : 'No sub fetch'}</Tag>
+                          ) : (
+                            <Space direction="vertical" size={4}>
+                              {r.subDevices.map((d) => (
+                                <div key={d.id}>
+                                  <Tag color={d.copiedConfig ? 'orange' : 'blue'}>
+                                    {d.deviceModel || (isFa ? `نامشخص در هدر ${d.appName}` : `Not sent by ${d.appName}`)}
+                                    {d.deviceOs ? ` | ${d.deviceOs} ${d.osVersion}` : ''}
+                                  </Tag>
+                                  <Tag>{d.appName}</Tag>
+                                  {d.isp && <Tag color="cyan">{d.isp}{d.countryCode ? ` (${d.countryCode})` : ''}</Tag>}
+                                  {d.copiedConfig && <Tag color="gold">{isFa ? 'کپی از صفحه ساب' : 'Copied'}</Tag>}
+                                </div>
+                              ))}
+                            </Space>
+                          ),
+                      },
+                      {
+                        title: isFa ? 'متصل زنده (ساب در مقابل کپی مستقیم)' : 'Live Connected',
+                        render: (_, r) => (
+                          <Space direction="vertical" size={4}>
+                            <Text style={{ fontSize: 12 }}>
+                              {isFa
+                                ? `جمع: ${r.liveCount} | کپی مستقیم: ${r.copiedCount}`
+                                : `Total: ${r.liveCount} | Copied direct: ${r.copiedCount}`}
+                            </Text>
+                            {(r.liveConnections || []).map((c) => (
+                              <Tag key={c.ip} color={c.source === 'copied_direct' ? 'red' : 'green'}>
+                                {c.source === 'copied_direct'
+                                  ? `${isFa ? 'کپی مستقیم' : 'Copied'}: ${c.ip}${c.isp ? ` (${c.isp})` : ''}`
+                                  : `${isFa ? 'ساب' : 'Sub'}: ${c.deviceModel || c.appName} (${c.ip})`}
+                              </Tag>
+                            ))}
+                          </Space>
+                        ),
+                      },
+                    ]}
+                  />
+                </Card>
+                {(devices?.openvpnLivePeers || []).length > 0 && (
+                  <Card size="small" title={isFa ? 'کاربران آنلاین OpenVPN' : 'Live OpenVPN Peers'}>
+                    <Table
+                      size="small"
+                      rowKey={(r) => `${r.inboundId}-${r.clientName}-${r.realAddress}`}
+                      pagination={false}
+                      dataSource={devices?.openvpnLivePeers || []}
+                      columns={[
+                        { title: 'Inbound', dataIndex: 'inboundTag' },
+                        { title: isFa ? 'کاربر' : 'Client', dataIndex: 'clientName' },
+                        { title: 'Real IP', dataIndex: 'realAddress' },
+                        { title: 'Tun IP', dataIndex: 'virtualIp' },
+                        { title: 'RX', dataIndex: 'bytesRx', render: fmtBytes },
+                        { title: 'TX', dataIndex: 'bytesTx', render: fmtBytes },
+                      ]}
+                    />
+                  </Card>
+                )}
+              </Space>
+            ),
+          },
           {
             key: 'health',
             label: (
