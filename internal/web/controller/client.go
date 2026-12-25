@@ -468,13 +468,6 @@ func (a *ClientController) bulkAdjust(c *gin.Context) {
 		}
 		result, err = a.clientService.BulkAppendExternalLinks(req.Emails, req.ExternalLinks)
 	} else {
-		if req.AddBytes > 0 && len(req.Emails) > 0 {
-			totalAdded := req.AddBytes * int64(len(req.Emails))
-			if _, chargeErr := (&service.FinanceService{}).ChargeForClientRenew(a.loginUser(c), totalAdded, fmt.Sprintf("%d clients", len(req.Emails))); chargeErr != nil {
-				jsonMsg(c, I18nWeb(c, "somethingWentWrong"), chargeErr)
-				return
-			}
-		}
 		result, needRestart, err = a.clientService.BulkAdjust(&a.inboundService, req.Emails, req.AddDays, req.AddBytes, req.Flow, req.LimitHwid, req.AdTag)
 	}
 	if err != nil {

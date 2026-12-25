@@ -1345,22 +1345,8 @@ func (s *ClientService) CreateForAdmin(inboundSvc *InboundService, payload *Clie
 		return false, err
 	}
 
-	// Charge reseller wallet ONLY if wallet_enabled is true on this admin and cost > 0.
-	financeSvc := &FinanceService{}
-	chargedAmount := 0.0
-	if checkMaxUsers {
-		var chargeErr error
-		chargedAmount, chargeErr = financeSvc.ChargeForClientCreate(user, payload.Client.TotalGB, email)
-		if chargeErr != nil {
-			return false, chargeErr
-		}
-	}
-
 	needRestart, err := s.Create(inboundSvc, payload)
 	if err != nil {
-		if chargedAmount > 0 {
-			financeSvc.RefundClientCharge(user, chargedAmount, email, "Refund failed client create: "+email)
-		}
 		return needRestart, err
 	}
 

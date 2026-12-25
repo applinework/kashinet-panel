@@ -427,6 +427,7 @@ func (s *Server) startTask(restartXray bool, loc *time.Location) {
 
 	// Automatic dual Telegram backup job (checks every 5m whether interval is due)
 	_, _ = s.cron.AddJob("@every 5m", job.NewAutoBackupJob())
+	_, _ = s.cron.AddJob("@every 1m", job.NewOpsMonitorJob())
 	go (&service.OpenVPNOutboundService{}).StartAllEnabled()
 
 	if mins := sys.MemoryReleaseIntervalMinutes(); mins > 0 {

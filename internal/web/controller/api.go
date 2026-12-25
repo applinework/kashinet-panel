@@ -264,8 +264,8 @@ func (a *APIController) initRouter(g *gin.RouterGroup, router http.Handler) {
 	NewAdminController(admins)
 	adminRoles := api.Group("/admin-roles")
 	NewAdminRoleController(adminRoles)
-	finance := api.Group("/finance")
-	NewFinanceController(finance)
+	ops := api.Group("/ops")
+	NewOpsController(ops)
 
 	// Hosts API — per-inbound override endpoints for subscription links
 	hosts := api.Group("/hosts")

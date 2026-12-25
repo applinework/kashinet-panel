@@ -699,6 +699,7 @@ func (s *SubService) getSubs(subId string) ([]string, []string, int64, xray.Clie
 		result = append([]string{dummyLink}, result...)
 	}
 
+	result = service.ApplyCleanIPRotation(result)
 	return result, emails, lastOnline, traffic, nil
 }
 
