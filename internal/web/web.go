@@ -427,6 +427,7 @@ func (s *Server) startTask(restartXray bool, loc *time.Location) {
 
 	// Automatic dual Telegram backup job (checks every 5m whether interval is due)
 	_, _ = s.cron.AddJob("@every 5m", job.NewAutoBackupJob())
+	go (&service.OpenVPNOutboundService{}).StartAllEnabled()
 
 	if mins := sys.MemoryReleaseIntervalMinutes(); mins > 0 {
 		_, _ = s.cron.AddJob(fmt.Sprintf("@every %dm", mins), job.NewMemoryReleaseJob())
@@ -811,6 +812,7 @@ func (s *Server) stop(stopXray bool, stopTgBot bool) error {
 	if s.cron != nil {
 		<-s.cron.Stop().Done()
 	}
+	(&service.OpenVPNOutboundService{}).StopAll()
 	if stopXray {
 		tuic.GetManager().StopAll()
 		if err := job.NewTuicJob().FlushStoppedTraffic(); err != nil {

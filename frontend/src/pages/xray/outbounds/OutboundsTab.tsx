@@ -44,6 +44,7 @@ import PromptModal from '@/components/feedback/PromptModal';
 import TextModal from '@/components/feedback/TextModal';
 
 import OutboundFormModal from './OutboundFormModal';
+import OpenVpnModal from '../overrides/OpenVpnModal';
 import { propagateOutboundTagRename } from '../basics/helpers';
 import { planOutboundDeletion, applyOutboundDeletion } from '../reference-cleanup';
 import DeletionImpactList from '../DeletionImpactList';
@@ -132,6 +133,7 @@ export default function OutboundsTab({
   const [editingOutbound, setEditingOutbound] = useState<Record<string, unknown> | null>(null);
   const [editingIndex, setEditingIndex] = useState<number | null>(null);
   const [existingTags, setExistingTags] = useState<string[]>([]);
+  const [openVpnModalOpen, setOpenVpnModalOpen] = useState(false);
 
   // Subscription manager (CRUD + reorder + refresh + preview)
   const [subDrawerOpen, setSubDrawerOpen] = useState(false);
@@ -583,6 +585,12 @@ export default function OutboundsTab({
                       label: t('pages.xray.pia.menu'),
                       onClick: onShowPia,
                     },
+                    {
+                      key: 'openvpn',
+                      icon: <ApiOutlined aria-hidden />,
+                      label: 'OpenVPN Outbound',
+                      onClick: () => setOpenVpnModalOpen(true),
+                    },
                     { type: 'divider' },
                     {
                       key: 'import',
@@ -679,6 +687,11 @@ export default function OutboundsTab({
           dialerProxyTags={dialerProxyTags}
           onClose={() => setModalOpen(false)}
           onConfirm={onConfirm}
+        />
+        <OpenVpnModal
+          open={openVpnModalOpen}
+          onClose={() => setOpenVpnModalOpen(false)}
+          onChanged={onRefreshXrayData}
         />
         <PromptModal
           open={importOpen}

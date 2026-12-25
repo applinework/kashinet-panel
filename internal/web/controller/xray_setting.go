@@ -29,6 +29,7 @@ type XraySettingController struct {
 	WarpService                 integration.WarpService
 	NordService                 integration.NordService
 	PiaService                  integration.PiaService
+	OpenVPNService              service.OpenVPNOutboundService
 	OutboundSubscriptionService service.OutboundSubscriptionService
 	GeodataService              service.GeodataService
 }
@@ -73,6 +74,97 @@ func (a *XraySettingController) initRouter(g *gin.RouterGroup) {
 	g.DELETE("/outbound-subs/:id", a.deleteOutboundSub)
 	g.POST("/outbound-subs/:id/del", a.deleteOutboundSub) // POST alias for clients that can't send DELETE
 	g.POST("/outbound-subs/parse", a.parseOutboundSubURL) // preview without saving
+
+	// OpenVPN outbound management (owner-only)
+	ovpn := g.Group("/openvpn", requireOwnerAdminMiddleware())
+	ovpn.GET("/list", a.listOpenVPNOutbounds)
+	ovpn.POST("/add", a.addOpenVPNOutbound)
+	ovpn.POST("/update/:id", a.updateOpenVPNOutbound)
+	ovpn.POST("/start/:id", a.startOpenVPNOutbound)
+	ovpn.POST("/stop/:id", a.stopOpenVPNOutbound)
+	ovpn.POST("/del/:id", a.deleteOpenVPNOutbound)
+}
+
+func (a *XraySettingController) listOpenVPNOutbounds(c *gin.Context) {
+	items, installed, err := a.OpenVPNService.List()
+	if err != nil {
+		jsonMsg(c, err.Error(), err)
+		return
+	}
+	jsonObj(c, gin.H{"items": items, "binaryInstalled": installed}, nil)
+}
+
+func (a *XraySettingController) addOpenVPNOutbound(c *gin.Context) {
+	var req service.OpenVPNOutboundRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		jsonMsg(c, "invalid OpenVPN outbound request", err)
+		return
+	}
+	view, err := a.OpenVPNService.Create(req)
+	if err != nil {
+		jsonMsg(c, err.Error(), err)
+		return
+	}
+	jsonMsgObj(c, "OpenVPN outbound created", view, nil)
+}
+
+func (a *XraySettingController) updateOpenVPNOutbound(c *gin.Context) {
+	id, err := strconv.Atoi(c.Param("id"))
+	if err != nil {
+		jsonMsg(c, "invalid id", err)
+		return
+	}
+	var req service.OpenVPNOutboundRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		jsonMsg(c, "invalid OpenVPN outbound request", err)
+		return
+	}
+	view, err := a.OpenVPNService.Update(id, req)
+	if err != nil {
+		jsonMsg(c, err.Error(), err)
+		return
+	}
+	jsonMsgObj(c, "OpenVPN outbound updated", view, nil)
+}
+
+func (a *XraySettingController) startOpenVPNOutbound(c *gin.Context) {
+	id, err := strconv.Atoi(c.Param("id"))
+	if err != nil {
+		jsonMsg(c, "invalid id", err)
+		return
+	}
+	view, err := a.OpenVPNService.Start(id)
+	if err != nil {
+		jsonMsg(c, err.Error(), err)
+		return
+	}
+	jsonMsgObj(c, "OpenVPN outbound started", view, nil)
+}
+
+func (a *XraySettingController) stopOpenVPNOutbound(c *gin.Context) {
+	id, err := strconv.Atoi(c.Param("id"))
+	if err != nil {
+		jsonMsg(c, "invalid id", err)
+		return
+	}
+	if err := a.OpenVPNService.Stop(id); err != nil {
+		jsonMsg(c, err.Error(), err)
+		return
+	}
+	jsonMsg(c, "OpenVPN outbound stopped", nil)
+}
+
+func (a *XraySettingController) deleteOpenVPNOutbound(c *gin.Context) {
+	id, err := strconv.Atoi(c.Param("id"))
+	if err != nil {
+		jsonMsg(c, "invalid id", err)
+		return
+	}
+	if err := a.OpenVPNService.Delete(id); err != nil {
+		jsonMsg(c, err.Error(), err)
+		return
+	}
+	jsonMsg(c, "OpenVPN outbound deleted", nil)
 }
 
 // getXraySetting retrieves the Xray configuration template, inbound tags, and outbound test URL.
