@@ -26,7 +26,7 @@ import {
   RadarChartOutlined,
   ReloadOutlined,
   SafetyCertificateOutlined,
-  ShieldOutlined,
+  SafetyOutlined,
   SwapOutlined,
 } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
@@ -647,7 +647,7 @@ export default function OpsPage() {
             key: 'abuse',
             label: (
               <span>
-                <ShieldOutlined /> {isFa ? 'ضدسوءاستفاده و اتصالات زنده' : 'Anti-Abuse Guard'}
+                <SafetyOutlined /> {isFa ? 'ضدسوءاستفاده و اتصالات زنده' : 'Anti-Abuse Guard'}
               </span>
             ),
             children: (
