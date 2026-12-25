@@ -246,6 +246,7 @@ func (a *APIController) initRouter(g *gin.RouterGroup, router http.Handler) {
 	// Inbounds API
 	inbounds := api.Group("/inbounds")
 	a.inboundController = NewInboundController(inbounds)
+	NewOpenVPNInboundController(api.Group("/openvpn-inbounds"))
 
 	clients := api.Group("/clients")
 	NewClientController(clients)

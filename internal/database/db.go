@@ -418,7 +418,7 @@ func initModels() error {
 	if err := migrateResellerExtensionColumns(); err != nil {
 		return err
 	}
-	if err := db.AutoMigrate(&model.AdminWalletTransaction{}, &model.AdminAuditLog{}, &model.OpenVPNOutbound{}); err != nil {
+	if err := db.AutoMigrate(&model.AdminWalletTransaction{}, &model.AdminAuditLog{}, &model.OpenVPNOutbound{}, &model.OpenVPNInbound{}, &model.OpenVPNInboundClient{}); err != nil {
 		return err
 	}
 	if err := migrateClientKeepAliveRangeColumn(); err != nil {

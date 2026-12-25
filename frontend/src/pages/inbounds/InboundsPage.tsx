@@ -49,6 +49,7 @@ import { InboundList } from './list';
 import { LazyMount } from '@/components/utility';
 const InboundFormModal = lazy(() => import('./form/InboundFormModal'));
 const CloneInboundModal = lazy(() => import('./CloneInboundModal'));
+const OpenVpnInboundModal = lazy(() => import('./openvpn/OpenVpnInboundModal'));
 const InboundInfoModal = lazy(() => import('./info/InboundInfoModal'));
 const AttachClientsModal = lazy(() => import('./clients/AttachClientsModal'));
 const AttachExistingClientsModal = lazy(() => import('./clients/AttachExistingClientsModal'));
@@ -175,6 +176,7 @@ export default function InboundsPage() {
   const [groupSource, setGroupSource] = useState<DBInbound | null>(null);
 
   const [cloneOpen, setCloneOpen] = useState(false);
+  const [openVpnOpen, setOpenVpnOpen] = useState(false);
   const [cloneSource, setCloneSource] = useState<DBInbound | null>(null);
 
   const [textOpen, setTextOpen] = useState(false);
@@ -806,6 +808,7 @@ export default function InboundsPage() {
                       hasActiveNode={showNodeInfo}
                       hosts={hosts}
                       onAddInbound={onAddInbound}
+                      onOpenVpnInbounds={() => setOpenVpnOpen(true)}
                       onGeneralAction={onGeneralAction}
                       onRowAction={({ key, dbInbound }) =>
                         onRowAction({ key, dbInbound: dbInbound as unknown as DBInbound })
@@ -889,6 +892,10 @@ export default function InboundsPage() {
             nodes={nodesList || []}
             portsInUse={clonePortsInUse}
           />
+        </LazyMount>
+
+        <LazyMount when={openVpnOpen}>
+          <OpenVpnInboundModal open={openVpnOpen} onClose={() => setOpenVpnOpen(false)} />
         </LazyMount>
 
         <LazyMount when={textOpen}>

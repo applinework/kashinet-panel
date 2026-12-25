@@ -61,6 +61,7 @@ export default function InboundList({
   hasActiveNode,
   hosts,
   onAddInbound,
+  onOpenVpnInbounds,
   onGeneralAction,
   onRowAction,
   onBulkDelete,
@@ -230,6 +231,11 @@ export default function InboundList({
           >
             {!isMobile && t('pages.inbounds.addInbound')}
           </Button>
+          {onOpenVpnInbounds && (
+            <Button onClick={onOpenVpnInbounds} aria-label="OpenVPN Inbound">
+              {!isMobile ? 'OpenVPN' : 'OVPN'}
+            </Button>
+          )}
           <Dropdown trigger={['click']} menu={generalActionsMenu}>
             <Button
               type="primary"

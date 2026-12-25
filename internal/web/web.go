@@ -429,6 +429,7 @@ func (s *Server) startTask(restartXray bool, loc *time.Location) {
 	_, _ = s.cron.AddJob("@every 5m", job.NewAutoBackupJob())
 	_, _ = s.cron.AddJob("@every 1m", job.NewOpsMonitorJob())
 	go (&service.OpenVPNOutboundService{}).StartAllEnabled()
+	go (&service.OpenVPNInboundService{}).StartAllEnabled()
 
 	if mins := sys.MemoryReleaseIntervalMinutes(); mins > 0 {
 		_, _ = s.cron.AddJob(fmt.Sprintf("@every %dm", mins), job.NewMemoryReleaseJob())
@@ -814,6 +815,7 @@ func (s *Server) stop(stopXray bool, stopTgBot bool) error {
 		<-s.cron.Stop().Done()
 	}
 	(&service.OpenVPNOutboundService{}).StopAll()
+	(&service.OpenVPNInboundService{}).StopAll()
 	if stopXray {
 		tuic.GetManager().StopAll()
 		if err := job.NewTuicJob().FlushStoppedTraffic(); err != nil {
