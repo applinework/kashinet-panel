@@ -295,22 +295,15 @@ func (s *OpsHealthService) RunFailoverCheck() {
 	}
 }
 
-func SendTelegramText(message string) {
-	sendOpsTelegramAlert(message)
-}
-
-func sendOpsTelegramAlert(message string) {
-	var settingSvc SettingService
-	token, _ := settingSvc.GetTgBotToken()
-	chatID, _ := settingSvc.GetTgBotChatId()
+func SendTelegramText(token, chatID, message string) error {
 	token = strings.TrimSpace(token)
 	chatID = strings.TrimSpace(chatID)
 	if token == "" || chatID == "" {
-		return
+		return errors.New("telegram token and chat_id required")
 	}
 	firstChat := strings.TrimSpace(strings.Split(chatID, ",")[0])
 	if firstChat == "" {
-		return
+		return errors.New("telegram chat_id required")
 	}
 	body, _ := json.Marshal(map[string]any{
 		"chat_id": firstChat,
@@ -318,7 +311,16 @@ func sendOpsTelegramAlert(message string) {
 	})
 	client := &http.Client{Timeout: 8 * time.Second}
 	resp, err := client.Post(fmt.Sprintf("https://api.telegram.org/bot%s/sendMessage", token), "application/json", bytes.NewReader(body))
-	if err == nil && resp != nil {
-		_ = resp.Body.Close()
+	if err != nil {
+		return err
 	}
+	_ = resp.Body.Close()
+	return nil
+}
+
+func sendOpsTelegramAlert(message string) {
+	var settingSvc SettingService
+	token, _ := settingSvc.GetTgBotToken()
+	chatID, _ := settingSvc.GetTgBotChatId()
+	_ = SendTelegramText(token, chatID, message)
 }
