@@ -56,7 +56,7 @@ func (s *OpsOutboundInspectorService) buildClientForOutbound(tag string) (*http.
 	}
 	proto := "direct"
 
-	if list, err := (&OpenVPNOutboundService{}).List(); err == nil {
+	if list, _, err := (&OpenVPNOutboundService{}).List(); err == nil {
 		for _, ov := range list {
 			if ov.Tag == tag {
 				proto = "openvpn"

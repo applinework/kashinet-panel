@@ -178,7 +178,7 @@ func (s *OpsDomainService) SwapDomain(oldDomain, newDomain string) (*DomainSwapR
 		}
 	}
 
-	// 2. Update hosts address / sni / host
+	// 2. Update hosts address / sni
 	var hosts []model.Host
 	if err := db.Find(&hosts).Error; err == nil {
 		for _, h := range hosts {
@@ -186,11 +186,8 @@ func (s *OpsDomainService) SwapDomain(oldDomain, newDomain string) (*DomainSwapR
 			if strings.Contains(h.Address, oldDomain) {
 				updates["address"] = strings.ReplaceAll(h.Address, oldDomain, newDomain)
 			}
-			if strings.Contains(h.SNI, oldDomain) {
-				updates["sni"] = strings.ReplaceAll(h.SNI, oldDomain, newDomain)
-			}
-			if strings.Contains(h.Host, oldDomain) {
-				updates["host"] = strings.ReplaceAll(h.Host, oldDomain, newDomain)
+			if strings.Contains(h.Sni, oldDomain) {
+				updates["sni"] = strings.ReplaceAll(h.Sni, oldDomain, newDomain)
 			}
 			if len(updates) > 0 {
 				if err := db.Model(&model.Host{}).Where("id = ?", h.Id).Updates(updates).Error; err == nil {

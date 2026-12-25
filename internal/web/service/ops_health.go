@@ -144,7 +144,7 @@ func (s *OpsHealthService) GetFleetHealthSnapshot() (*FleetHealthSnapshot, error
 func listAllOutboundsHealth(settingSvc *SettingService) []OpsOutboundHealth {
 	out := make([]OpsOutboundHealth, 0)
 	ovpnMap := make(map[string]OpenVPNOutboundView)
-	if list, err := (&OpenVPNOutboundService{}).List(); err == nil {
+	if list, _, err := (&OpenVPNOutboundService{}).List(); err == nil {
 		for _, item := range list {
 			ovpnMap[item.Tag] = item
 		}
@@ -295,19 +295,14 @@ func (s *OpsHealthService) RunFailoverCheck() {
 	}
 }
 
+func SendTelegramText(message string) {
+	sendOpsTelegramAlert(message)
+}
+
 func sendOpsTelegramAlert(message string) {
 	var settingSvc SettingService
 	token, _ := settingSvc.GetTgBotToken()
 	chatID, _ := settingSvc.GetTgBotChatId()
-	if strings.TrimSpace(token) == "" || strings.TrimSpace(chatID) == "" {
-		backupCfg := (&AutoBackupService{}).GetConfig()
-		if token == "" {
-			token = backupCfg.BotToken
-		}
-		if chatID == "" {
-			chatID = backupCfg.ChatID
-		}
-	}
 	token = strings.TrimSpace(token)
 	chatID = strings.TrimSpace(chatID)
 	if token == "" || chatID == "" {

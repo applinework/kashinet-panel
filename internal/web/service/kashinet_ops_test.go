@@ -81,8 +81,7 @@ func TestKashiNetOpsDomainSwapAndCleanIPRotation(t *testing.T) {
 	host := model.Host{
 		Remark:  "h1",
 		Address: "old.example.com",
-		SNI:     "old.example.com",
-		Host:    "old.example.com",
+		Sni:     "old.example.com",
 	}
 	_ = db.Create(&host).Error
 
