@@ -8,7 +8,7 @@ import (
 )
 
 func TestKashiNetBulkTransferOwner(t *testing.T) {
-	setupResellerTestDB(t)
+	setupBulkDB(t)
 	db := database.GetDB()
 
 	reseller := model.User{Username: "reseller1", Password: "pw", Status: "active"}
@@ -35,16 +35,16 @@ func TestKashiNetBulkTransferOwner(t *testing.T) {
 }
 
 func TestKashiNetAuditLogBotGate(t *testing.T) {
-	setupResellerTestDB(t)
+	setupBulkDB(t)
 	svc := &AuditLogService{}
 	user := &model.User{Id: 1, Username: "owner"}
 
 	// Without Telegram bot configured, audit log must stay inactive.
-	if svc.IsEnabled() {
+	if svc.IsAuditLogActive() {
 		t.Fatalf("expected audit log disabled without bot config")
 	}
 	svc.Record(user, "client.create", "u1@test", "test")
-	logs, err := svc.ListRecent(10)
+	logs, _, err := svc.ListLogs(10)
 	if err != nil {
 		t.Fatalf("list recent: %v", err)
 	}

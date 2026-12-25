@@ -12,7 +12,7 @@ import (
 )
 
 func TestKashiNetOpsFailoverRoutingSwitch(t *testing.T) {
-	setupResellerTestDB(t)
+	setupBulkDB(t)
 	settingSvc := &SettingService{}
 	tpl := `{
   "outbounds": [{"tag":"ovpn-primary","protocol":"freedom"},{"tag":"ovpn-backup","protocol":"freedom"}],
@@ -36,7 +36,7 @@ func TestKashiNetOpsFailoverRoutingSwitch(t *testing.T) {
 }
 
 func TestKashiNetOpsVisualBalancer(t *testing.T) {
-	setupResellerTestDB(t)
+	setupBulkDB(t)
 	settingSvc := &SettingService{}
 	if err := settingSvc.SaveXrayConfigTemplate(`{"outbounds":[{"tag":"a","protocol":"freedom"},{"tag":"b","protocol":"freedom"}],"routing":{"rules":[]}}`); err != nil {
 		t.Fatalf("save template: %v", err)
@@ -69,7 +69,7 @@ func TestKashiNetOpsVisualBalancer(t *testing.T) {
 }
 
 func TestKashiNetOpsDomainSwapAndCleanIPRotation(t *testing.T) {
-	setupResellerTestDB(t)
+	setupBulkDB(t)
 	db := database.GetDB()
 	inb := model.Inbound{
 		Tag:            "inb-dom",
@@ -117,7 +117,7 @@ func TestKashiNetOpsDomainSwapAndCleanIPRotation(t *testing.T) {
 }
 
 func TestKashiNetOpsAntiAbuseSteppedAction(t *testing.T) {
-	setupResellerTestDB(t)
+	setupBulkDB(t)
 	db := database.GetDB()
 	_ = db.Create(&xray.ClientTraffic{Email: "abuser@test", Enable: true}).Error
 	now := time.Now().Unix()
