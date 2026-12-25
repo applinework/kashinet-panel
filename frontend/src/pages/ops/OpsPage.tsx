@@ -33,6 +33,7 @@ import { useTranslation } from 'react-i18next';
 import { HttpUtil } from '@/utils';
 
 const { Title, Text } = Typography;
+const JSON_OPTS = { headers: { 'Content-Type': 'application/json' } };
 
 type ApiMsg<T = unknown> = { success?: boolean; msg?: string; obj?: T };
 
@@ -242,7 +243,7 @@ export default function OpsPage() {
   const outboundOptions = (health?.outbounds || []).map((o) => ({ label: `${o.tag} (${o.protocol})`, value: o.tag }));
 
   const saveFailover = async (values: OpsFailoverConfig) => {
-    const res = (await HttpUtil.post('/panel/api/ops/health/failover', values)) as ApiMsg<OpsFailoverConfig>;
+    const res = (await HttpUtil.post('/panel/api/ops/health/failover', values, JSON_OPTS)) as ApiMsg<OpsFailoverConfig>;
     if (res?.success) {
       message.success(isFa ? 'تنظیمات Failover ذخیره شد' : 'Failover config saved');
       void loadAll();
@@ -250,7 +251,7 @@ export default function OpsPage() {
   };
 
   const runFailoverNow = async () => {
-    const res = (await HttpUtil.post('/panel/api/ops/health/checkNow', {})) as ApiMsg<HealthSnapshot>;
+    const res = (await HttpUtil.post('/panel/api/ops/health/checkNow', {}, JSON_OPTS)) as ApiMsg<HealthSnapshot>;
     if (res?.success && res.obj) {
       setHealth(res.obj);
       message.success(isFa ? 'بررسی سلامت انجام شد' : 'Health check completed');
@@ -258,7 +259,7 @@ export default function OpsPage() {
   };
 
   const quickSwitch = async (fromTag: string, toTag: string) => {
-    const res = (await HttpUtil.post('/panel/api/ops/health/switch', { fromTag, toTag })) as ApiMsg<{ changedRules: number }>;
+    const res = (await HttpUtil.post('/panel/api/ops/health/switch', { fromTag, toTag }, JSON_OPTS)) as ApiMsg<{ changedRules: number }>;
     if (res?.success) {
       message.success(isFa ? `مسیر ${res.obj?.changedRules ?? 0} رول جابه‌جا شد` : `Switched ${res.obj?.changedRules ?? 0} rule(s)`);
       void loadAll();
@@ -269,7 +270,7 @@ export default function OpsPage() {
     if (!inspectTag) return;
     setInspecting(true);
     try {
-      const res = (await HttpUtil.post('/panel/api/ops/outbound/inspect', { tag: inspectTag })) as ApiMsg<InspectResult>;
+      const res = (await HttpUtil.post('/panel/api/ops/outbound/inspect', { tag: inspectTag }, JSON_OPTS)) as ApiMsg<InspectResult>;
       if (res?.obj) setInspectResult(res.obj);
     } finally {
       setInspecting(false);
@@ -277,7 +278,7 @@ export default function OpsPage() {
   };
 
   const saveBalancer = async (values: { tag: string; selector: string[]; strategy: string; fallbackTag?: string }) => {
-    const res = (await HttpUtil.post('/panel/api/ops/balancers', values)) as ApiMsg<BalancerView[]>;
+    const res = (await HttpUtil.post('/panel/api/ops/balancers', values, JSON_OPTS)) as ApiMsg<BalancerView[]>;
     if (res?.success) {
       setBalancers(res.obj || []);
       balancerForm.resetFields();
@@ -294,7 +295,7 @@ export default function OpsPage() {
   };
 
   const saveAbuseConfig = async (values: AbuseConfig) => {
-    const res = (await HttpUtil.post('/panel/api/ops/abuse/config', values)) as ApiMsg<AbuseConfig>;
+    const res = (await HttpUtil.post('/panel/api/ops/abuse/config', values, JSON_OPTS)) as ApiMsg<AbuseConfig>;
     if (res?.success) {
       message.success(isFa ? 'تنظیمات ضدسوءاستفاده ذخیره شد' : 'Anti-abuse config saved');
       void loadAll();
@@ -302,7 +303,7 @@ export default function OpsPage() {
   };
 
   const runAbuseNow = async () => {
-    const res = (await HttpUtil.post('/panel/api/ops/abuse/checkNow', {})) as ApiMsg<AbuseSnapshot>;
+    const res = (await HttpUtil.post('/panel/api/ops/abuse/checkNow', {}, JSON_OPTS)) as ApiMsg<AbuseSnapshot>;
     if (res?.success && res.obj) {
       setAbuse(res.obj);
       message.success(isFa ? 'بررسی ضدسوءاستفاده انجام شد' : 'Anti-abuse check completed');
@@ -310,7 +311,7 @@ export default function OpsPage() {
   };
 
   const unbanClient = async (email: string) => {
-    const res = (await HttpUtil.post('/panel/api/ops/abuse/unban', { email })) as ApiMsg;
+    const res = (await HttpUtil.post('/panel/api/ops/abuse/unban', { email }, JSON_OPTS)) as ApiMsg;
     if (res?.success) {
       message.success(isFa ? `کاربر ${email} رفع مسدودی شد` : `Unbanned ${email}`);
       void loadAll();
@@ -334,7 +335,7 @@ export default function OpsPage() {
         lastError: '',
       },
     ];
-    const res = (await HttpUtil.post('/panel/api/ops/domains', next)) as ApiMsg<DomainEntry[]>;
+    const res = (await HttpUtil.post('/panel/api/ops/domains', next, JSON_OPTS)) as ApiMsg<DomainEntry[]>;
     if (res?.success) {
       setDomains(res.obj || next);
       newDomainForm.resetFields();
@@ -344,12 +345,12 @@ export default function OpsPage() {
 
   const removeDomain = async (id: string) => {
     const next = domains.filter((d) => d.id !== id);
-    const res = (await HttpUtil.post('/panel/api/ops/domains', next)) as ApiMsg<DomainEntry[]>;
+    const res = (await HttpUtil.post('/panel/api/ops/domains', next, JSON_OPTS)) as ApiMsg<DomainEntry[]>;
     if (res?.success) setDomains(res.obj || next);
   };
 
   const checkSSL = async (domain: string, port: number) => {
-    const res = (await HttpUtil.post('/panel/api/ops/domains/checkSSL', { domain, port })) as ApiMsg<DomainEntry[]>;
+    const res = (await HttpUtil.post('/panel/api/ops/domains/checkSSL', { domain, port }, JSON_OPTS)) as ApiMsg<DomainEntry[]>;
     if (res?.success && res.obj) {
       setDomains(res.obj);
       message.success(isFa ? 'وضعیت SSL به‌روزرسانی شد' : 'SSL checked');
@@ -357,7 +358,7 @@ export default function OpsPage() {
   };
 
   const handleSwapDomain = async (values: { oldDomain: string; newDomain: string }) => {
-    const res = (await HttpUtil.post('/panel/api/ops/domains/swap', values)) as ApiMsg<{
+    const res = (await HttpUtil.post('/panel/api/ops/domains/swap', values, JSON_OPTS)) as ApiMsg<{
       inboundsUpdated: number;
       hostsUpdated: number;
       settingsUpdated: number;
@@ -379,7 +380,7 @@ export default function OpsPage() {
       targetDomains: (values.targetDomainsText || '').split('\n').map((s) => s.trim()).filter(Boolean),
       cleanIps: (values.cleanIpsText || '').split('\n').map((s) => s.trim()).filter(Boolean),
     };
-    const res = (await HttpUtil.post('/panel/api/ops/cleanIPs', payload)) as ApiMsg<CleanIPConfig>;
+    const res = (await HttpUtil.post('/panel/api/ops/cleanIPs', payload, JSON_OPTS)) as ApiMsg<CleanIPConfig>;
     if (res?.success) {
       message.success(isFa ? 'تنظیمات IP تمیز ذخیره شد' : 'Clean IP config saved');
     }

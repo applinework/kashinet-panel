@@ -73,6 +73,8 @@ interface ApiMsg<T = unknown> {
   obj?: T;
 }
 
+const JSON_OPTS = { headers: { 'Content-Type': 'application/json' }, silent: true };
+
 interface OpenVpnInboundModalProps {
   open: boolean;
   onClose: () => void;
@@ -175,7 +177,7 @@ export default function OpenVpnInboundModal({ open, onClose }: OpenVpnInboundMod
       const url = editing
         ? `/panel/api/openvpn-inbounds/update/${editing.id}`
         : '/panel/api/openvpn-inbounds/add';
-      const res = (await HttpUtil.post(url, values)) as ApiMsg<OpenVpnInboundRow>;
+      const res = (await HttpUtil.post(url, values, JSON_OPTS)) as ApiMsg<OpenVpnInboundRow>;
       if (res?.success) {
         messageApi.success(L('اینباند OpenVPN ذخیره شد', 'OpenVPN inbound saved'));
         setFormOpen(false);
@@ -191,7 +193,7 @@ export default function OpenVpnInboundModal({ open, onClose }: OpenVpnInboundMod
   const runAction = async (id: number, action: 'start' | 'stop' | 'del') => {
     setActionId(id);
     try {
-      const res = (await HttpUtil.post(`/panel/api/openvpn-inbounds/${action}/${id}`, {})) as ApiMsg;
+      const res = (await HttpUtil.post(`/panel/api/openvpn-inbounds/${action}/${id}`, {}, JSON_OPTS)) as ApiMsg;
       if (res?.success) {
         messageApi.success(res.msg || L('انجام شد', 'Done'));
         void loadList();
@@ -230,7 +232,7 @@ export default function OpenVpnInboundModal({ open, onClose }: OpenVpnInboundMod
       remark: newClientRemark.trim(),
       enabled: true,
       expiryTime,
-    })) as ApiMsg<OpenVpnClientRow>;
+    }, JSON_OPTS)) as ApiMsg<OpenVpnClientRow>;
     if (res?.success) {
       messageApi.success(L('کاربر ایجاد شد', 'Client created'));
       setNewClientName('');
@@ -250,13 +252,13 @@ export default function OpenVpnInboundModal({ open, onClose }: OpenVpnInboundMod
       enabled,
       expiryTime: cli.expiryTime,
       totalBytes: cli.totalBytes,
-    })) as ApiMsg;
+    }, JSON_OPTS)) as ApiMsg;
     if (res?.success) void loadClients(activeInbound.id);
   };
 
   const deleteClient = async (cli: OpenVpnClientRow) => {
     if (!activeInbound) return;
-    const res = (await HttpUtil.post(`/panel/api/openvpn-inbounds/clients/del/${cli.id}`, {})) as ApiMsg;
+    const res = (await HttpUtil.post(`/panel/api/openvpn-inbounds/clients/del/${cli.id}`, {}, JSON_OPTS)) as ApiMsg;
     if (res?.success) {
       void loadClients(activeInbound.id);
       void loadList();
