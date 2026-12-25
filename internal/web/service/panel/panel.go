@@ -41,12 +41,11 @@ type PanelUpdateInfo struct {
 }
 
 const (
-	panelUpdaterURL      = "https://raw.githubusercontent.com/MHSanaei/3x-ui/main/update.sh"
+	panelUpdaterURL      = "https://raw.githubusercontent.com/applinework/kashinet-panel/main/upgrade-inplace.sh"
 	maxPanelUpdaterBytes = 2 << 20
 	maxPanelReleaseBytes = 2 << 20
-	// devReleaseTag is the fixed-tag rolling pre-release the CI force-moves to the
-	// newest main commit; the dev update channel installs from it.
-	devReleaseTag = "dev-latest"
+	// devReleaseTag tracks the rolling latest release published from main.
+	devReleaseTag = "latest"
 
 	updateStatePending = "pending"
 	updateStateSuccess = "success"
@@ -127,23 +126,39 @@ func (s *PanelService) RestartPanel(delay time.Duration) error {
 	return nil
 }
 
-// GetUpdateInfo checks GitHub for the latest 3x-ui release. When the dev channel
-// is enabled on a dev build it compares commits against the rolling dev release;
-// otherwise it compares versions against the latest stable tag.
+// GetUpdateInfo checks GitHub (applinework/kashinet-panel) for the latest
+// published KashiNet Panel build, comparing the embedded build commit against
+// the commit recorded in the latest release notes.
 func (s *PanelService) GetUpdateInfo() (*PanelUpdateInfo, error) {
-	if devChannelActive() {
-		return getDevUpdateInfo()
-	}
-	latest, err := fetchLatestPanelVersion()
+	release, err := fetchPanelRelease("latest")
 	if err != nil {
 		return nil, err
 	}
-	current := config.GetBaseVersion()
+	base := config.GetBaseVersion()
+	currentCommit := config.GetBuildCommit()
+	latestCommit := extractReleaseCommit(release)
+	if latestCommit != "" {
+		curVer := base
+		if currentCommit != "" {
+			curVer = base + "+" + shortCommit(currentCommit)
+		}
+		latVer := base + "+" + shortCommit(latestCommit)
+		updateAvail := currentCommit == "" || !commitsEqual(currentCommit, latestCommit)
+		return &PanelUpdateInfo{
+			Channel:         "stable",
+			CurrentVersion:  curVer,
+			LatestVersion:   latVer,
+			CurrentCommit:   shortCommit(currentCommit),
+			LatestCommit:    shortCommit(latestCommit),
+			UpdateAvailable: updateAvail,
+		}, nil
+	}
+	latest := release.TagName
 	return &PanelUpdateInfo{
 		Channel:         "stable",
-		CurrentVersion:  current,
+		CurrentVersion:  base,
 		LatestVersion:   latest,
-		UpdateAvailable: isNewerVersion(latest, current),
+		UpdateAvailable: latest != "" && isNewerVersion(latest, base),
 	}, nil
 }
 
@@ -437,9 +452,9 @@ func fetchLatestPanelVersion() (string, error) {
 // fetchPanelRelease fetches a release from GitHub. An empty tag resolves the
 // latest stable release; a non-empty tag (e.g. dev-latest) resolves that tag.
 func fetchPanelRelease(tag string) (*service.Release, error) {
-	url := "https://api.github.com/repos/MHSanaei/3x-ui/releases/latest"
-	if tag != "" {
-		url = "https://api.github.com/repos/MHSanaei/3x-ui/releases/tags/" + tag
+	url := "https://api.github.com/repos/applinework/kashinet-panel/releases/tags/latest"
+	if tag != "" && tag != "latest" {
+		url = "https://api.github.com/repos/applinework/kashinet-panel/releases/tags/" + tag
 	}
 	client := (&service.SettingService{}).NewProxiedHTTPClient(10 * time.Second)
 	req, reqErr := http.NewRequestWithContext(context.Background(), http.MethodGet, url, nil)

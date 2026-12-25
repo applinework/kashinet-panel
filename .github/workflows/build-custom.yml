@@ -43,7 +43,9 @@ jobs:
           GOAMD64: v1
         run: |
           go mod tidy
-          go build -trimpath -buildvcs=false -ldflags='-s -w' -o x-ui .
+          COMMIT_SHA=$(git rev-parse --short=8 HEAD)
+          BUILD_DATE=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+          go build -trimpath -buildvcs=false -ldflags="-s -w -X github.com/mhsanaei/3x-ui/v3/internal/config.buildCommit=${COMMIT_SHA} -X github.com/mhsanaei/3x-ui/v3/internal/config.buildDate=${BUILD_DATE}" -o x-ui .
           go test -v ./internal/database/model/... ./internal/database -run 'TestKashiNetUpgradeMigration|TestAdminRole'
           go test -v ./internal/web/service -run 'TestKashiNetReseller|TestKashiNetAutoBackup|TestKashiNetBulkTransfer|TestKashiNetAuditLog|TestKashiNetOpenVPN|TestKashiNetOps|TestKashiNetDeviceMonitor'
           tar -czf heimdall-custom-linux-amd64.tar.gz x-ui upgrade-inplace.sh
@@ -59,10 +61,12 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          NOTES="KashiNet Panel automated linux-amd64 build. commit=${GITHUB_SHA}"
           if gh release view latest >/dev/null 2>&1; then
             gh release upload latest heimdall-custom-linux-amd64.tar.gz --clobber
+            gh release edit latest --title "KashiNet Panel (Latest)" --notes "$NOTES"
           else
-            gh release create latest heimdall-custom-linux-amd64.tar.gz --title "KashiNet Panel (Latest)" --notes "Automated linux-amd64 build."
+            gh release create latest heimdall-custom-linux-amd64.tar.gz --title "KashiNet Panel (Latest)" --notes "$NOTES"
           fi
 
       - name: Publish v3.12.0-reseller Pre-Release Asset
