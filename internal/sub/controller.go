@@ -800,7 +800,7 @@ func (a *SUBController) serveSubPage(c *gin.Context, basePath string, page PageD
 	escapedBase := jsEscape.Replace(basePath)
 
 	c.Header("Accept-CH", "Sec-CH-UA-Model, Sec-CH-UA-Platform, Sec-CH-UA-Platform-Version")
-	(&service.DeviceMonitorService{}).RecordSubEvent(page.SubId, "sub_page_open", a.resolveSubClientIP(c), c.Request.Header, "", "", "")
+	(&service.DeviceMonitorService{}).RecordSubEvent(c.Param("subid"), "sub_page_open", a.resolveSubClientIP(c), c.Request.Header, "", "", "")
 
 	telemetryJS := `(function(){try{var p=location.pathname.replace(/\/+$/,'')+'/device-event';function s(ev,m,pl,pv){fetch(p,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({eventType:ev,model:m||'',platform:pl||'',platformVersion:pv||''})}).catch(function(){});}if(navigator.userAgentData&&navigator.userAgentData.getHighEntropyValues){navigator.userAgentData.getHighEntropyValues(['model','platform','platformVersion']).then(function(d){s('sub_page_open',d.model,d.platform,d.platformVersion);}).catch(function(){});}document.addEventListener('copy',function(){s('config_copy','','','');});}catch(e){}})();`
 	inject := []byte(`<script>window.X_UI_BASE_PATH="` + escapedBase + `";` +
