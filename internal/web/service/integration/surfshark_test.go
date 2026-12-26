@@ -71,3 +71,22 @@ func TestSurfsharkGetClustersAndBuildOutbound(t *testing.T) {
 		t.Fatalf("unexpected outbound: %+v", ob)
 	}
 }
+
+func TestSurfsharkScanAllAndIranScore(t *testing.T) {
+	all := []SurfsharkCluster{
+		{CountryCode: "DE", ConnectionName: "de-fra.prod.surfshark.com", Load: 10},
+		{CountryCode: "DE", ConnectionName: "de-ber.prod.surfshark.com", Load: 20},
+		{CountryCode: "TR", ConnectionName: "tr-ist.prod.surfshark.com", Load: 15},
+		{CountryCode: "BG", ConnectionName: "bg-sof.prod.surfshark.com", Load: 25},
+	}
+	picked := selectBenchmarkCandidates(all, SurfsharkBenchmarkRequest{ScanAllCountries: true, MaxServers: 50})
+	if len(picked) != 3 {
+		t.Fatalf("expected 3 unique countries, got %d", len(picked))
+	}
+
+	fastIran := SurfsharkServerBenchResult{Success: true, PingMs: 90, IranPingMs: 45, DownloadMbps: 60, FragmentationOK: true}
+	slowIran := SurfsharkServerBenchResult{Success: true, PingMs: 30, IranPingMs: 280, DownloadMbps: 60, FragmentationOK: true}
+	if computeServerScore(fastIran, true) <= computeServerScore(slowIran, true) {
+		t.Fatalf("expected low Iran RTT to outscore high Iran RTT")
+	}
+}

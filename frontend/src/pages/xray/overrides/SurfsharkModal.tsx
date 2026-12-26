@@ -83,6 +83,7 @@ interface SurfsharkData {
   address?: string;
   dns?: string[];
   connectionMode?: 'tunneled' | 'direct' | 'hybrid';
+  iranServerAddr?: string;
   recommendedMtu?: number;
   kernelTunSupported?: boolean;
   hasKey?: boolean;
@@ -111,6 +112,7 @@ interface ServerBenchResult {
   mtu: number;
   success: boolean;
   pingMs: number;
+  iranPingMs?: number;
   jitterMs: number;
   packet4kMs: number;
   packet64kMs: number;
@@ -195,6 +197,9 @@ export default function SurfsharkModal({
   const [selectedNames, setSelectedNames] = useState<string[]>([]);
 
   const [benchCountries, setBenchCountries] = useState<string[]>(['TR', 'BG', 'DE', 'NL']);
+  const [iranServerAddr, setIranServerAddr] = useState<string>('');
+  const [scanAllCountries, setScanAllCountries] = useState<boolean>(false);
+  const [balancerTopN, setBalancerTopN] = useState<number>(8);
   const [benchLoading, setBenchLoading] = useState(false);
   const [benchResult, setBenchResult] = useState<BenchmarkResponse | null>(null);
 
@@ -222,6 +227,9 @@ export default function SurfsharkModal({
       const nextMode = d.connectionMode || 'tunneled';
       setMode(nextMode);
       setMtu(d.recommendedMtu || defaultMtuForMode(nextMode));
+      if (d.iranServerAddr) {
+        setIranServerAddr(d.iranServerAddr);
+      }
       if (d.kernelTunSupported === false) {
         setUseKernelTun(false);
       }
@@ -387,8 +395,10 @@ export default function SurfsharkModal({
       const res = await HttpUtil.post(
         '/panel/api/xray/surfshark/benchmark',
         {
-          countryCodes: benchCountries,
-          maxServers: 6,
+          countryCodes: scanAllCountries ? [] : benchCountries,
+          scanAllCountries,
+          iranServerAddr: iranServerAddr.trim(),
+          maxServers: scanAllCountries ? 120 : Math.max(8, balancerTopN),
           connectionMode: mode,
         },
         JSON_OPTS,
@@ -412,9 +422,10 @@ export default function SurfsharkModal({
     }
   };
 
-  const handleApplyTop3FromBench = () => {
+  const handleApplyTopNFromBench = () => {
     if (!benchResult || !data?.privateKey) return;
-    const top = benchResult.serverResults.filter((s) => s.success).slice(0, 3);
+    const count = Math.max(1, Math.min(balancerTopN, 50));
+    const top = benchResult.serverResults.filter((s) => s.success).slice(0, count);
     if (top.length === 0) return;
     const obs = top.map((s) => ({
       tag: sanitizeTag(s.connectionName),
@@ -445,9 +456,38 @@ export default function SurfsharkModal({
     }
     messageApi.success(
       isFa
-        ? `${obs.length} سرور برتر با MTU ${benchResult.recommendedMtu} و بالانسر خودکار اضافه شدند`
+        ? `${obs.length} سرور برتر با MTU ${benchResult.recommendedMtu} و بالانسر هوشمند اضافه شدند`
         : `Applied top ${obs.length} servers with MTU ${benchResult.recommendedMtu}`,
     );
+  };
+
+  const handleSelectAllUniqueCountries = () => {
+    const seen = new Set<string>();
+    const names: string[] = [];
+    for (const c of clusters) {
+      if (!c.countryCode || seen.has(c.countryCode)) continue;
+      seen.add(c.countryCode);
+      names.push(c.connectionName);
+    }
+    setSelectedNames(names);
+    messageApi.info(
+      isFa
+        ? `${names.length} کشور (خلوت‌ترین سرور هر کشور) انتخاب شد`
+        : `Selected best server from all ${names.length} countries`,
+    );
+  };
+
+  const handleSelectNearby10 = () => {
+    const nearby = ['TR', 'AE', 'BG', 'DE', 'NL', 'FI', 'AT', 'FR', 'GB', 'SE'];
+    const seen = new Set<string>();
+    const names: string[] = [];
+    for (const c of clusters) {
+      if (nearby.includes(c.countryCode) && !seen.has(c.countryCode)) {
+        seen.add(c.countryCode);
+        names.push(c.connectionName);
+      }
+    }
+    setSelectedNames(names);
   };
 
   const handleSetupPerUser = async () => {
@@ -702,7 +742,7 @@ export default function SurfsharkModal({
                       placeholder={isFa ? 'جستجو کشور، شهر یا هاست...' : 'Search country, city...'}
                       value={search}
                       onChange={(e) => setSearch(e.target.value)}
-                      style={{ width: 240 }}
+                      style={{ width: 220 }}
                     />
                     <Button
                       icon={<ReloadOutlined />}
@@ -711,6 +751,17 @@ export default function SurfsharkModal({
                     >
                       {isFa ? 'بروزرسانی لیست' : 'Refresh'}
                     </Button>
+                    <Button onClick={handleSelectNearby10}>
+                      {isFa ? '۱۰ کشور نزدیک ایران' : 'Top 10 Nearby'}
+                    </Button>
+                    <Button onClick={handleSelectAllUniqueCountries}>
+                      {isFa ? 'همه کشورها (۱ از هر کشور)' : 'All Countries'}
+                    </Button>
+                    {selectedNames.length > 0 && (
+                      <Button danger type="link" onClick={() => setSelectedNames([])}>
+                        {isFa ? 'پاک کردن انتخاب' : 'Clear'}
+                      </Button>
+                    )}
                   </Space>
                   <Space wrap>
                     <Button
@@ -791,28 +842,66 @@ export default function SurfsharkModal({
             label: isFa ? '۳. بنچمارک پکت و MTU' : '3. Packet & MTU Lab',
             children: (
               <Space direction="vertical" style={{ width: '100%' }} size="middle">
+                <Row gutter={[12, 10]} align="middle">
+                  <Col xs={24} md={12}>
+                    <Input
+                      allowClear
+                      value={iranServerAddr}
+                      onChange={(e) => setIranServerAddr(e.target.value)}
+                      addonBefore={isFa ? 'آی‌پی سرور ایران' : 'Iran Server IP'}
+                      placeholder="185.x.x.x or 185.x.x.x:443"
+                    />
+                  </Col>
+                  <Col xs={24} md={12}>
+                    <Space wrap>
+                      <Text type="secondary">{isFa ? 'تست همه کشورها:' : 'Scan ALL Countries:'}</Text>
+                      <Switch checked={scanAllCountries} onChange={setScanAllCountries} />
+                      <Text type="secondary">{isFa ? 'تعداد در بالانسر:' : 'Balancer Top N:'}</Text>
+                      <InputNumber
+                        min={2}
+                        max={50}
+                        value={balancerTopN}
+                        onChange={(v) => setBalancerTopN(v || 8)}
+                        style={{ width: 70 }}
+                      />
+                    </Space>
+                  </Col>
+                </Row>
+
                 <div className="surfshark-section-actions">
-                  <Select
-                    mode="multiple"
-                    allowClear
-                    style={{ minWidth: 280, maxWidth: 520 }}
-                    placeholder={isFa ? 'انتخاب کشورها برای تست (اختیاری)' : 'Countries to benchmark (optional)'}
-                    value={benchCountries}
-                    options={countryOptions}
-                    onChange={setBenchCountries}
-                  />
-                  <Space>
+                  {!scanAllCountries && (
+                    <Select
+                      mode="multiple"
+                      allowClear
+                      style={{ minWidth: 260, maxWidth: 460 }}
+                      placeholder={
+                        isFa ? 'انتخاب کشورها برای تست (اختیاری)' : 'Countries to benchmark (optional)'
+                      }
+                      value={benchCountries}
+                      options={countryOptions}
+                      onChange={setBenchCountries}
+                    />
+                  )}
+                  <Space wrap>
                     <Button
                       type="primary"
                       icon={<RadarChartOutlined />}
                       loading={benchLoading}
                       onClick={() => void handleRunBenchmark()}
                     >
-                      {isFa ? 'شروع تست جامع سرعت و سایز پکت' : 'Run Full Packet & MTU Benchmark'}
+                      {scanAllCountries
+                        ? isFa
+                          ? 'تست همه کشورها + پینگ ایران'
+                          : 'Scan ALL Countries + Iran Ping'
+                        : isFa
+                          ? 'شروع تست جامع سرعت و پینگ ایران'
+                          : 'Run Full Packet, Iran & MTU Benchmark'}
                     </Button>
                     {benchResult?.serverResults?.some((s) => s.success) && (
-                      <Button icon={<CheckCircleOutlined />} onClick={handleApplyTop3FromBench}>
-                        {isFa ? 'اعمال ۳ سرور برتر + بالانسر' : 'Apply Top 3 + Balancer'}
+                      <Button icon={<CheckCircleOutlined />} onClick={handleApplyTopNFromBench}>
+                        {isFa
+                          ? `اعمال ${balancerTopN} سرور برتر + بالانسر`
+                          : `Apply Top ${balancerTopN} + Balancer`}
                       </Button>
                     )}
                   </Space>
@@ -868,6 +957,17 @@ export default function SurfsharkModal({
                           title: isFa ? 'سرور' : 'Server',
                           render: (_: unknown, r: ServerBenchResult) =>
                             `${countryFlag(r.countryCode)} ${r.country} - ${r.location}`,
+                        },
+                        {
+                          title: isFa ? 'پینگ ایران' : 'Iran Ping',
+                          dataIndex: 'iranPingMs',
+                          sorter: (a, b) => (a.iranPingMs || 99999) - (b.iranPingMs || 99999),
+                          render: (v?: number) =>
+                            v && v > 0 ? (
+                              <Tag color={v < 120 ? 'green' : v < 250 ? 'orange' : 'red'}>{v} ms</Tag>
+                            ) : (
+                              <Text type="secondary">-</Text>
+                            ),
                         },
                         { title: '64B Ping', dataIndex: 'pingMs', render: (v: number) => `${v} ms` },
                         { title: 'Jitter', dataIndex: 'jitterMs', render: (v: number) => `${v} ms` },

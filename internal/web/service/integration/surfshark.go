@@ -2,6 +2,7 @@ package integration
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -33,8 +34,9 @@ const (
 	surfsharkDirectMTU      = 1400
 	surfsharkHybridMTU      = 1340
 	surfsharkCacheTTL       = 5 * time.Minute
-	surfsharkMaxBench       = 10
-	surfsharkDefaultBench   = 5
+	surfsharkMaxBench       = 150
+	surfsharkDefaultBench   = 8
+	surfsharkBenchChunkSize = 24
 )
 
 var (
@@ -63,6 +65,7 @@ type SurfsharkCredentials struct {
 	Address            string   `json:"address"`
 	DNS                []string `json:"dns"`
 	ConnectionMode     string   `json:"connectionMode"` // tunneled | direct | hybrid
+	IranServerAddr     string   `json:"iranServerAddr,omitempty"`
 	RecommendedMTU     int      `json:"recommendedMtu"`
 	KernelTunSupported bool     `json:"kernelTunSupported"`
 	HasKey             bool     `json:"hasKey"`
@@ -87,11 +90,14 @@ type SurfsharkCluster struct {
 
 // SurfsharkBenchmarkRequest defines candidate servers and MTU options to benchmark.
 type SurfsharkBenchmarkRequest struct {
-	ConnectionNames []string `json:"connectionNames"`
-	CountryCodes    []string `json:"countryCodes"`
-	MaxServers      int      `json:"maxServers"`
-	MTUs            []int    `json:"mtus"`
-	ConnectionMode  string   `json:"connectionMode"` // tunneled | direct | hybrid
+	ConnectionNames  []string `json:"connectionNames"`
+	CountryCodes     []string `json:"countryCodes"`
+	IranServerAddr   string   `json:"iranServerAddr"`
+	ScanAllCountries bool     `json:"scanAllCountries"`
+	SkipMTUSweep     bool     `json:"skipMtuSweep"`
+	MaxServers       int      `json:"maxServers"`
+	MTUs             []int    `json:"mtus"`
+	ConnectionMode   string   `json:"connectionMode"` // tunneled | direct | hybrid
 }
 
 // SurfsharkServerBenchResult stores multi-packet probe outcomes for one cluster.
@@ -105,6 +111,7 @@ type SurfsharkServerBenchResult struct {
 	MTU             int     `json:"mtu"`
 	Success         bool    `json:"success"`
 	PingMs          int64   `json:"pingMs"`
+	IranPingMs      int64   `json:"iranPingMs,omitempty"`
 	JitterMs        int64   `json:"jitterMs"`
 	Packet4KMs      int64   `json:"packet4kMs"`
 	Packet64KMs     int64   `json:"packet64kMs"`
@@ -451,6 +458,24 @@ func selectBenchmarkCandidates(all []SurfsharkCluster, req SurfsharkBenchmarkReq
 		maxN = surfsharkMaxBench
 	}
 
+	if req.ScanAllCountries {
+		seen := make(map[string]bool)
+		var picked []SurfsharkCluster
+		for _, c := range all {
+			if c.CountryCode == "" || seen[c.CountryCode] {
+				continue
+			}
+			seen[c.CountryCode] = true
+			picked = append(picked, c)
+			if len(picked) >= maxN {
+				break
+			}
+		}
+		if len(picked) > 0 {
+			return picked
+		}
+	}
+
 	if len(req.ConnectionNames) > 0 {
 		want := make(map[string]bool, len(req.ConnectionNames))
 		for _, cn := range req.ConnectionNames {
@@ -517,16 +542,30 @@ func selectBenchmarkCandidates(all []SurfsharkCluster, req SurfsharkBenchmarkReq
 	return picked
 }
 
-func computeServerScore(r SurfsharkServerBenchResult) float64 {
+func computeServerScore(r SurfsharkServerBenchResult, hasIranTarget bool) float64 {
 	if !r.Success {
 		return 0
 	}
-	score := 40.0
-	if r.DownloadMbps > 0 {
-		score += math.Min(35.0, r.DownloadMbps*0.45)
-	}
-	if r.PingMs > 0 {
-		score += math.Max(0, 15.0-float64(r.PingMs)/25.0)
+	score := 35.0
+	if hasIranTarget {
+		if r.IranPingMs > 0 {
+			score += math.Max(0, 35.0-float64(r.IranPingMs)/12.0)
+		} else {
+			score -= 15.0
+		}
+		if r.DownloadMbps > 0 {
+			score += math.Min(20.0, r.DownloadMbps*0.25)
+		}
+		if r.PingMs > 0 {
+			score += math.Max(0, 10.0-float64(r.PingMs)/30.0)
+		}
+	} else {
+		if r.DownloadMbps > 0 {
+			score += math.Min(35.0, r.DownloadMbps*0.45)
+		}
+		if r.PingMs > 0 {
+			score += math.Max(0, 15.0-float64(r.PingMs)/25.0)
+		}
 	}
 	if r.FragmentationOK {
 		score += 5.0
@@ -544,6 +583,82 @@ func computeServerScore(r SurfsharkServerBenchResult) float64 {
 		return 100
 	}
 	return math.Round(score*10) / 10
+}
+
+func isPrivateIranHost(host string) bool {
+	ip := net.ParseIP(host)
+	if ip == nil {
+		return strings.EqualFold(host, "localhost")
+	}
+	return ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsUnspecified()
+}
+
+func normalizeIranTarget(raw string) (host string, port string) {
+	s := strings.TrimSpace(raw)
+	s = strings.TrimPrefix(s, "https://")
+	s = strings.TrimPrefix(s, "http://")
+	if idx := strings.IndexByte(s, '/'); idx >= 0 {
+		s = s[:idx]
+	}
+	if h, p, err := net.SplitHostPort(s); err == nil {
+		return strings.TrimSpace(h), strings.TrimSpace(p)
+	}
+	return strings.Trim(strings.TrimSpace(s), "[]"), ""
+}
+
+// measureIranRTT measures real upstream round-trip latency through the Surfshark
+// SOCKS5 proxy client to the user's Iran server IP/host.
+func measureIranRTT(client *http.Client, iranAddr string) int64 {
+	host, port := normalizeIranTarget(iranAddr)
+	if host == "" || isPrivateIranHost(host) {
+		return 0
+	}
+	baseTr, ok := client.Transport.(*http.Transport)
+	if !ok || baseTr == nil {
+		return 0
+	}
+	clonedTr := baseTr.Clone()
+	clonedTr.TLSClientConfig = &tls.Config{InsecureSkipVerify: true}
+	probeClient := &http.Client{
+		Transport: clonedTr,
+		Timeout:   3500 * time.Millisecond,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+	defer clonedTr.CloseIdleConnections()
+
+	var urls []string
+	if port != "" {
+		urls = []string{
+			fmt.Sprintf("https://%s:%s/", host, port),
+			fmt.Sprintf("http://%s:%s/", host, port),
+		}
+	} else {
+		urls = []string{
+			fmt.Sprintf("https://%s:443/", host),
+			fmt.Sprintf("http://%s:80/", host),
+		}
+	}
+	for _, u := range urls {
+		ctx, cancel := context.WithTimeout(context.Background(), 3500*time.Millisecond)
+		req, err := http.NewRequestWithContext(ctx, http.MethodHead, u, nil)
+		if err != nil {
+			cancel()
+			continue
+		}
+		start := time.Now()
+		resp, err := probeClient.Do(req)
+		elapsed := max(time.Since(start).Milliseconds(), 1)
+		if resp != nil && resp.Body != nil {
+			_ = resp.Body.Close()
+		}
+		cancel()
+		if err == nil {
+			return elapsed
+		}
+	}
+	return 0
 }
 
 func computeMTUScore(r SurfsharkMTUBenchResult, mode string) float64 {
@@ -663,10 +778,23 @@ func (s *SurfsharkService) RunBenchmark(req SurfsharkBenchmarkRequest) (*Surfsha
 	if req.ConnectionMode == "" {
 		mode = creds.ConnectionMode
 	}
+	iranAddr := strings.TrimSpace(req.IranServerAddr)
+	if iranAddr == "" {
+		iranAddr = strings.TrimSpace(creds.IranServerAddr)
+	} else if iranAddr != creds.IranServerAddr {
+		creds.IranServerAddr = iranAddr
+		if raw, mErr := json.Marshal(creds); mErr == nil {
+			_ = s.SetSurfshark(string(raw))
+		}
+	}
+	hasIranTarget := iranAddr != ""
 
 	clusters, err := s.GetClusters(false)
 	if err != nil {
 		return nil, err
+	}
+	if req.ScanAllCountries && req.MaxServers <= 0 {
+		req.MaxServers = surfsharkMaxBench
 	}
 	candidates := selectBenchmarkCandidates(clusters, req)
 	if len(candidates) == 0 {
@@ -674,58 +802,79 @@ func (s *SurfsharkService) RunBenchmark(req SurfsharkBenchmarkRequest) (*Surfsha
 	}
 
 	baseMTU := defaultMTUForMode(mode)
-	outbounds := make([]map[string]any, 0, len(candidates))
-	clusterByTag := make(map[string]SurfsharkCluster, len(candidates))
-	for i, c := range candidates {
-		tag := fmt.Sprintf("ss-bench-%d", i)
-		outbounds = append(outbounds, BuildWireGuardOutbound(creds, c, tag, baseMTU, 25, false))
-		clusterByTag[tag] = c
-	}
-
 	serverResults := make([]SurfsharkServerBenchResult, len(candidates))
-	err = surfsharkBatchRunner(outbounds, nil, nil, 8*time.Second, func(clients map[string]*http.Client) error {
-		var wg sync.WaitGroup
-		for i, c := range candidates {
-			tag := fmt.Sprintf("ss-bench-%d", i)
-			wg.Add(1)
-			go func(idx int, t string, cl SurfsharkCluster) {
-				defer wg.Done()
-				res := SurfsharkServerBenchResult{
-					ConnectionName: cl.ConnectionName,
-					Country:        cl.Country,
-					CountryCode:    cl.CountryCode,
-					Location:       cl.Location,
-					PubKey:         cl.PubKey,
-					Load:           cl.Load,
-					MTU:            baseMTU,
-				}
-				client := clients[t]
-				if client == nil {
-					res.Error = "probe client unavailable"
-					serverResults[idx] = res
-					return
-				}
-				ping, jitter, p4k, p64k, fragOK, mbps, e := measureMultiPacket(client)
-				if e != nil {
-					res.Error = e.Error()
-				} else {
-					res.Success = true
-					res.PingMs = ping
-					res.JitterMs = jitter
-					res.Packet4KMs = p4k
-					res.Packet64KMs = p64k
-					res.FragmentationOK = fragOK
-					res.DownloadMbps = mbps
-					res.Score = computeServerScore(res)
-				}
-				serverResults[idx] = res
-			}(i, tag, c)
+
+	// Run in chunks of surfsharkBenchChunkSize so large/all-country sweeps never overload one Xray process.
+	fastOnly := len(candidates) > 12
+	for start := 0; start < len(candidates); start += surfsharkBenchChunkSize {
+		end := min(start+surfsharkBenchChunkSize, len(candidates))
+		chunk := candidates[start:end]
+		outbounds := make([]map[string]any, 0, len(chunk))
+		for i, c := range chunk {
+			outbounds = append(outbounds, BuildWireGuardOutbound(creds, c, fmt.Sprintf("ss-bench-%d", start+i), baseMTU, 25, false))
 		}
-		wg.Wait()
-		return nil
-	})
-	if err != nil {
-		return nil, err
+		err = surfsharkBatchRunner(outbounds, nil, nil, 7*time.Second, func(clients map[string]*http.Client) error {
+			var wg sync.WaitGroup
+			for i, c := range chunk {
+				idx := start + i
+				tag := fmt.Sprintf("ss-bench-%d", idx)
+				wg.Add(1)
+				go func(resultIdx int, t string, cl SurfsharkCluster) {
+					defer wg.Done()
+					res := SurfsharkServerBenchResult{
+						ConnectionName: cl.ConnectionName,
+						Country:        cl.Country,
+						CountryCode:    cl.CountryCode,
+						Location:       cl.Location,
+						PubKey:         cl.PubKey,
+						Load:           cl.Load,
+						MTU:            baseMTU,
+					}
+					client := clients[t]
+					if client == nil {
+						res.Error = "probe client unavailable"
+						serverResults[resultIdx] = res
+						return
+					}
+					if fastOnly {
+						_, ms, e := probeGetBytes(client, "https://www.google.com/generate_204", 3500*time.Millisecond)
+						if e != nil {
+							res.Error = e.Error()
+						} else {
+							res.Success = true
+							res.PingMs = ms
+							if hasIranTarget {
+								res.IranPingMs = measureIranRTT(client, iranAddr)
+							}
+							res.Score = computeServerScore(res, hasIranTarget)
+						}
+					} else {
+						ping, jitter, p4k, p64k, fragOK, mbps, e := measureMultiPacket(client)
+						if e != nil {
+							res.Error = e.Error()
+						} else {
+							res.Success = true
+							res.PingMs = ping
+							res.JitterMs = jitter
+							res.Packet4KMs = p4k
+							res.Packet64KMs = p64k
+							res.FragmentationOK = fragOK
+							res.DownloadMbps = mbps
+							if hasIranTarget {
+								res.IranPingMs = measureIranRTT(client, iranAddr)
+							}
+							res.Score = computeServerScore(res, hasIranTarget)
+						}
+					}
+					serverResults[resultIdx] = res
+				}(idx, tag, c)
+			}
+			wg.Wait()
+			return nil
+		})
+		if err != nil {
+			return nil, err
+		}
 	}
 
 	sort.Slice(serverResults, func(i, j int) bool {
@@ -737,6 +886,66 @@ func (s *SurfsharkService) RunBenchmark(req SurfsharkBenchmarkRequest) (*Surfsha
 		}
 		return serverResults[i].PingMs < serverResults[j].PingMs
 	})
+
+	// Phase 2 for large/all-country sweeps: run deep multi-packet + Mbps speed test on Top 12 winners.
+	if fastOnly {
+		topCount := 0
+		for i := range serverResults {
+			if serverResults[i].Success && topCount < 12 {
+				topCount++
+			}
+		}
+		if topCount > 0 {
+			topObs := make([]map[string]any, 0, topCount)
+			for i := range topCount {
+				sr := serverResults[i]
+				cl := SurfsharkCluster{
+					ConnectionName: sr.ConnectionName,
+					Country:        sr.Country,
+					CountryCode:    sr.CountryCode,
+					Location:       sr.Location,
+					PubKey:         sr.PubKey,
+					Load:           sr.Load,
+				}
+				topObs = append(topObs, BuildWireGuardOutbound(creds, cl, fmt.Sprintf("ss-deep-%d", i), baseMTU, 25, false))
+			}
+			_ = surfsharkBatchRunner(topObs, nil, nil, 8*time.Second, func(clients map[string]*http.Client) error {
+				var wg sync.WaitGroup
+				for i := range topCount {
+					tag := fmt.Sprintf("ss-deep-%d", i)
+					wg.Add(1)
+					go func(idx int, t string) {
+						defer wg.Done()
+						client := clients[t]
+						if client == nil {
+							return
+						}
+						ping, jitter, p4k, p64k, fragOK, mbps, e := measureMultiPacket(client)
+						if e == nil {
+							serverResults[idx].PingMs = ping
+							serverResults[idx].JitterMs = jitter
+							serverResults[idx].Packet4KMs = p4k
+							serverResults[idx].Packet64KMs = p64k
+							serverResults[idx].FragmentationOK = fragOK
+							serverResults[idx].DownloadMbps = mbps
+							serverResults[idx].Score = computeServerScore(serverResults[idx], hasIranTarget)
+						}
+					}(i, tag)
+				}
+				wg.Wait()
+				return nil
+			})
+			sort.Slice(serverResults, func(i, j int) bool {
+				if serverResults[i].Success != serverResults[j].Success {
+					return serverResults[i].Success
+				}
+				if serverResults[i].Score != serverResults[j].Score {
+					return serverResults[i].Score > serverResults[j].Score
+				}
+				return serverResults[i].PingMs < serverResults[j].PingMs
+			})
+		}
+	}
 
 	resp := &SurfsharkBenchmarkResponse{
 		ConnectionMode: mode,
