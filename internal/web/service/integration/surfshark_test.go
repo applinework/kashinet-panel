@@ -116,6 +116,13 @@ func TestComputeServerScorePrioritizesLowPing(t *testing.T) {
 		t.Fatalf("expected 75ms/75Mbps (%.1f) to outscore 240ms/80Mbps (%.1f)",
 			computeServerScore(mid, false), computeServerScore(slow, false))
 	}
+
+	deadDeep := SurfsharkServerBenchResult{Success: true, DeepProbed: true, PingMs: 16, DownloadMbps: 0, FragmentationOK: false}
+	healthyDeep := SurfsharkServerBenchResult{Success: true, DeepProbed: true, PingMs: 28, DownloadMbps: 55, FragmentationOK: true}
+	if computeServerScore(healthyDeep, false) <= computeServerScore(deadDeep, false) {
+		t.Fatalf("expected healthy deep-probed exit (%.1f) to outscore 0-Mbps exit (%.1f)",
+			computeServerScore(healthyDeep, false), computeServerScore(deadDeep, false))
+	}
 }
 
 func TestDialViaLoopbackSocks5(t *testing.T) {

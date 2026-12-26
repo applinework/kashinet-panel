@@ -144,6 +144,7 @@ type SurfsharkServerBenchResult struct {
 	DownloadMbps    float64 `json:"downloadMbps"`
 	Score           float64 `json:"score"`
 	Error           string  `json:"error,omitempty"`
+	DeepProbed      bool    `json:"-"`
 }
 
 // SurfsharkMTUBenchResult stores packet health and speed for one MTU value.
@@ -815,6 +816,9 @@ func computeServerScore(r SurfsharkServerBenchResult, hasIranTarget bool) float6
 			score += math.Min(20.0, r.DownloadMbps*0.30)
 		}
 	}
+	if r.DeepProbed && (!r.FragmentationOK || r.DownloadMbps < 1.0) {
+		score -= 35.0
+	}
 	if r.FragmentationOK {
 		score += 5.0
 	}
@@ -1201,6 +1205,7 @@ func (s *SurfsharkService) RunBenchmark(req SurfsharkBenchmarkRequest) (*Surfsha
 							res.Packet64KMs = p64k
 							res.FragmentationOK = fragOK
 							res.DownloadMbps = mbps
+							res.DeepProbed = true
 							if hasIranTarget {
 								res.IranPingMs = measureIranRTT(client, iranAddr)
 							}
@@ -1272,7 +1277,11 @@ func (s *SurfsharkService) RunBenchmark(req SurfsharkBenchmarkRequest) (*Surfsha
 							serverResults[idx].Packet64KMs = p64k
 							serverResults[idx].FragmentationOK = fragOK
 							serverResults[idx].DownloadMbps = mbps
+							serverResults[idx].DeepProbed = true
 							serverResults[idx].Score = computeServerScore(serverResults[idx], hasIranTarget)
+						} else {
+							serverResults[idx].Success = false
+							serverResults[idx].Error = e.Error()
 						}
 					}(i, tag)
 				}
@@ -1687,17 +1696,12 @@ func (s *SurfsharkService) SetupPerUserSmartRouting(req SurfsharkPerUserRequest)
 	}
 
 	if appAware && len(outTags) > 0 {
-		delete(cfg, "observatory")
-		cfg["burstObservatory"] = map[string]any{
-			"subjectSelector": outTags,
-			"pingConfig": map[string]any{
-				"destination":  "https://www.google.com/generate_204",
-				"connectivity": "https://www.instagram.com/",
-				"interval":     "30s",
-				"timeout":      "5s",
-				"sampling":     3,
-				"httpMethod":   "HEAD",
-			},
+		delete(cfg, "burstObservatory")
+		cfg["observatory"] = map[string]any{
+			"subjectSelector":   outTags,
+			"probeURL":          "https://www.google.com/generate_204",
+			"probeInterval":     "10s",
+			"enableConcurrency": true,
 		}
 		rawBal, _ := routing["balancers"].([]any)
 		balEntry := map[string]any{

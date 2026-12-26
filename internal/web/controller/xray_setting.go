@@ -418,12 +418,17 @@ func (a *XraySettingController) surfshark(c *gin.Context) {
 	case "saveIranServers":
 		var payload struct {
 			IranServers []integration.SurfsharkIranServer `json:"iranServers"`
+			Servers     []integration.SurfsharkIranServer `json:"servers"`
 		}
 		if bindErr := c.ShouldBindJSON(&payload); bindErr != nil {
 			err = bindErr
 			break
 		}
-		resp, err = a.SurfsharkService.SaveIranServers(payload.IranServers)
+		list := payload.IranServers
+		if len(list) == 0 {
+			list = payload.Servers
+		}
+		resp, err = a.SurfsharkService.SaveIranServers(list)
 	case "saveAutoRotate":
 		var cfg integration.SurfsharkAutoRotateConfig
 		if bindErr := c.ShouldBindJSON(&cfg); bindErr != nil {
