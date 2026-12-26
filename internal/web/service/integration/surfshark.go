@@ -10,6 +10,7 @@ import (
 	"math"
 	"net"
 	"net/http"
+	"net/url"
 	"regexp"
 	"slices"
 	"sort"
@@ -188,6 +189,7 @@ type SurfsharkPerUserRequest struct {
 	AppAwareObservatory   *bool                    `json:"appAwareObservatory,omitempty"`
 	BlockQUIC             *bool                    `json:"blockQuic,omitempty"`
 	HideCountriesInRawSub bool                     `json:"hideCountriesInRawSub,omitempty"`
+	PruneStaleSurfshark   bool                     `json:"pruneStaleSurfshark,omitempty"`
 }
 
 // SurfsharkPerUserResult summarizes created/bound inbounds, hosts, routing rules, and SubBalancer.
@@ -439,12 +441,20 @@ func (s *SurfsharkService) RunAutoRotate() (*SurfsharkAutoRotateConfig, error) {
 		return nil, err
 	}
 	var winners []SurfsharkServerBenchResult
+	bestPing := int64(0)
 	for _, sr := range bench.ServerResults {
-		if sr.Success {
-			winners = append(winners, sr)
-			if len(winners) >= cfg.TopN {
-				break
-			}
+		if !sr.Success {
+			continue
+		}
+		if bestPing == 0 {
+			bestPing = sr.PingMs
+		}
+		if len(winners) >= 2 && bestPing > 0 && sr.PingMs > max(bestPing*2, bestPing+35) {
+			continue
+		}
+		winners = append(winners, sr)
+		if len(winners) >= cfg.TopN {
+			break
 		}
 	}
 	if len(winners) == 0 {
@@ -452,6 +462,9 @@ func (s *SurfsharkService) RunAutoRotate() (*SurfsharkAutoRotateConfig, error) {
 	}
 	mtu := creds.RecommendedMTU
 	if mtu < 1280 || mtu > 1400 {
+		mtu = 1360
+	}
+	if len(creds.IranServers) > 0 && mtu > 1360 {
 		mtu = 1360
 	}
 	obs := make([]map[string]any, 0, len(winners))
@@ -488,6 +501,7 @@ func (s *SurfsharkService) RunAutoRotate() (*SurfsharkAutoRotateConfig, error) {
 			CreateSubBalancer:   false,
 			AppAwareObservatory: &appAware,
 			BlockQUIC:           &blockQuic,
+			PruneStaleSurfshark: true,
 		})
 		if err != nil {
 			return nil, err
@@ -784,25 +798,21 @@ func computeServerScore(r SurfsharkServerBenchResult, hasIranTarget bool) float6
 	if !r.Success {
 		return 0
 	}
-	score := 35.0
-	if hasIranTarget {
-		if r.IranPingMs > 0 {
-			score += math.Max(0, 35.0-float64(r.IranPingMs)/12.0)
-		} else {
-			score -= 15.0
+	score := 20.0
+	if hasIranTarget && r.IranPingMs > 0 {
+		score += math.Max(0, 40.0-float64(r.IranPingMs)*0.32)
+		if r.PingMs > 0 {
+			score += math.Max(0, 25.0-float64(r.PingMs)*0.22)
 		}
 		if r.DownloadMbps > 0 {
-			score += math.Min(20.0, r.DownloadMbps*0.25)
-		}
-		if r.PingMs > 0 {
-			score += math.Max(0, 10.0-float64(r.PingMs)/30.0)
+			score += math.Min(10.0, r.DownloadMbps*0.15)
 		}
 	} else {
-		if r.DownloadMbps > 0 {
-			score += math.Min(35.0, r.DownloadMbps*0.45)
-		}
 		if r.PingMs > 0 {
-			score += math.Max(0, 15.0-float64(r.PingMs)/25.0)
+			score += math.Max(0, 50.0-float64(r.PingMs)*0.45)
+		}
+		if r.DownloadMbps > 0 {
+			score += math.Min(20.0, r.DownloadMbps*0.30)
 		}
 	}
 	if r.FragmentationOK {
@@ -844,8 +854,61 @@ func normalizeIranTarget(raw string) (host string, port string) {
 	return strings.Trim(strings.TrimSpace(s), "[]"), ""
 }
 
+// dialViaLoopbackSocks5 performs a minimal RFC 1928 SOCKS5 no-auth CONNECT
+// handshake to targetHost:targetPort through a local SOCKS5 proxy and returns
+// the remote TCP connect RTT in milliseconds.
+func dialViaLoopbackSocks5(socksHost, targetHost string, targetPort int, timeout time.Duration) (int64, error) {
+	conn, err := net.DialTimeout("tcp", socksHost, timeout)
+	if err != nil {
+		return 0, err
+	}
+	defer conn.Close()
+	_ = conn.SetDeadline(time.Now().Add(timeout))
+
+	// Greeting: VER=5, NMETHODS=1, METHOD=0 (no auth).
+	if _, err := conn.Write([]byte{0x05, 0x01, 0x00}); err != nil {
+		return 0, err
+	}
+	greetResp := make([]byte, 2)
+	if _, err := io.ReadFull(conn, greetResp); err != nil {
+		return 0, err
+	}
+	if greetResp[0] != 0x05 || greetResp[1] != 0x00 {
+		return 0, fmt.Errorf("socks5 auth rejected: %v", greetResp)
+	}
+
+	req := make([]byte, 0, 7+len(targetHost))
+	req = append(req, 0x05, 0x01, 0x00)
+	if ip := net.ParseIP(targetHost).To4(); ip != nil {
+		req = append(req, 0x01)
+		req = append(req, ip...)
+	} else {
+		if len(targetHost) > 255 {
+			return 0, errors.New("target host too long")
+		}
+		req = append(req, 0x03, byte(len(targetHost)))
+		req = append(req, targetHost...)
+	}
+	req = append(req, byte(targetPort>>8), byte(targetPort&0xff))
+
+	start := time.Now()
+	if _, err := conn.Write(req); err != nil {
+		return 0, err
+	}
+	hdr := make([]byte, 4)
+	if _, err := io.ReadFull(conn, hdr); err != nil {
+		return 0, err
+	}
+	elapsed := max(time.Since(start).Milliseconds(), 1)
+	if hdr[0] != 0x05 || hdr[1] != 0x00 {
+		return 0, fmt.Errorf("socks5 connect failed: rep=%d", hdr[1])
+	}
+	return elapsed, nil
+}
+
 // measureIranRTT measures real upstream round-trip latency through the Surfshark
-// SOCKS5 proxy client to the user's Iran server IP/host.
+// SOCKS5 proxy client to the user's Iran server IP/host (supports nginx-pro TCP
+// passthrough tunnels via SOCKS5 CONNECT with HTTP HEAD fallback).
 func measureIranRTT(client *http.Client, iranAddr string) int64 {
 	host, port := normalizeIranTarget(iranAddr)
 	if host == "" || isPrivateIranHost(host) {
@@ -855,6 +918,35 @@ func measureIranRTT(client *http.Client, iranAddr string) int64 {
 	if !ok || baseTr == nil {
 		return 0
 	}
+
+	// Prefer direct SOCKS5 TCP CONNECT timing so pure TCP/REALITY nginx-pro
+	// stream forwarders report accurate RTT even without HTTP on the port.
+	if baseTr.Proxy != nil {
+		if proxyURL, pErr := baseTr.Proxy(&http.Request{URL: &url.URL{Scheme: "https", Host: host}}); pErr == nil && proxyURL != nil && proxyURL.Host != "" {
+			var ports []int
+			if port != "" {
+				if p, err := strconv.Atoi(port); err == nil && p > 0 && p <= 65535 {
+					ports = []int{p}
+				}
+			}
+			if len(ports) == 0 {
+				ports = []int{443, 2057, 80, 8443}
+			}
+			for _, p := range ports {
+				var best int64
+				for range 2 {
+					ms, err := dialViaLoopbackSocks5(proxyURL.Host, host, p, 3000*time.Millisecond)
+					if err == nil && (best == 0 || ms < best) {
+						best = ms
+					}
+				}
+				if best > 0 {
+					return best
+				}
+			}
+		}
+	}
+
 	clonedTr := baseTr.Clone()
 	clonedTr.TLSClientConfig = &tls.Config{InsecureSkipVerify: true}
 	probeClient := &http.Client{
@@ -955,22 +1047,25 @@ func probeGetBytes(client *http.Client, targetURL string, timeout time.Duration)
 	return n, elapsedMs, nil
 }
 
-func measureMultiPacket(client *http.Client) (pingMs, jitterMs, p4kMs, p64kMs int64, fragOK bool, mbps float64, err error) {
-	// 1. Small Packet (64B / HTTP 204) x 2 samples for warm RTT + jitter
+// measureWarmPing warms up the HTTP keep-alive connection and returns the steady-state
+// warm RTT (minimum of warm samples) and jitter, avoiding cold WireGuard/TLS handshake noise.
+func measureWarmPing(client *http.Client, warmSamples int) (warmMs int64, jitterMs int64, err error) {
+	_, coldMs, e := probeGetBytes(client, "https://www.google.com/generate_204", 4*time.Second)
+	if e != nil {
+		return 0, 0, e
+	}
 	var samples []int64
-	for range 2 {
-		_, ms, e := probeGetBytes(client, "https://www.google.com/generate_204", 4*time.Second)
-		if e == nil {
+	for range warmSamples {
+		_, ms, we := probeGetBytes(client, "https://www.google.com/generate_204", 3*time.Second)
+		if we == nil {
 			samples = append(samples, ms)
 		}
 	}
 	if len(samples) == 0 {
-		return 0, 0, 0, 0, false, 0, errors.New("small packet (64B) probe failed")
+		return coldMs, 0, nil
 	}
 	minPing, maxPing := samples[0], samples[0]
-	var sum int64
 	for _, s := range samples {
-		sum += s
 		if s < minPing {
 			minPing = s
 		}
@@ -978,8 +1073,15 @@ func measureMultiPacket(client *http.Client) (pingMs, jitterMs, p4kMs, p64kMs in
 			maxPing = s
 		}
 	}
-	pingMs = sum / int64(len(samples))
-	jitterMs = maxPing - minPing
+	return minPing, maxPing - minPing, nil
+}
+
+func measureMultiPacket(client *http.Client) (pingMs, jitterMs, p4kMs, p64kMs int64, fragOK bool, mbps float64, err error) {
+	// 1. Warmed Small Packet (64B / HTTP 204): 1 cold + 2 warm samples for steady-state RTT + jitter
+	pingMs, jitterMs, err = measureWarmPing(client, 2)
+	if err != nil {
+		return 0, 0, 0, 0, false, 0, errors.New("small packet (64B) probe failed")
+	}
 
 	// 2. Medium Packet (4KB)
 	if _, ms, e := probeGetBytes(client, "https://speed.cloudflare.com/__down?bytes=4096", 4*time.Second); e == nil {
@@ -1075,12 +1177,13 @@ func (s *SurfsharkService) RunBenchmark(req SurfsharkBenchmarkRequest) (*Surfsha
 						return
 					}
 					if fastOnly {
-						_, ms, e := probeGetBytes(client, "https://www.google.com/generate_204", 3500*time.Millisecond)
+						ms, jitter, e := measureWarmPing(client, 1)
 						if e != nil {
 							res.Error = e.Error()
 						} else {
 							res.Success = true
 							res.PingMs = ms
+							res.JitterMs = jitter
 							if hasIranTarget {
 								res.IranPingMs = measureIranRTT(client, iranAddr)
 							}
@@ -1149,11 +1252,14 @@ func (s *SurfsharkService) RunBenchmark(req SurfsharkBenchmarkRequest) (*Surfsha
 			}
 			_ = surfsharkBatchRunner(topObs, nil, nil, 8*time.Second, func(clients map[string]*http.Client) error {
 				var wg sync.WaitGroup
+				sem := make(chan struct{}, 4)
 				for i := range topCount {
 					tag := fmt.Sprintf("ss-deep-%d", i)
 					wg.Add(1)
 					go func(idx int, t string) {
 						defer wg.Done()
+						sem <- struct{}{}
+						defer func() { <-sem }()
 						client := clients[t]
 						if client == nil {
 							return
@@ -1545,6 +1651,26 @@ func (s *SurfsharkService) SetupPerUserSmartRouting(req SurfsharkPerUserRequest)
 			rawOutbounds = append(rawOutbounds, newOb)
 		}
 	}
+	if (req.PruneStaleSurfshark || mode == "clean_single") && len(seenOutTags) > 0 {
+		pruned := make([]any, 0, len(rawOutbounds))
+		outIndexByTag = map[string]int{}
+		for _, ro := range rawOutbounds {
+			m, ok := ro.(map[string]any)
+			if !ok {
+				pruned = append(pruned, ro)
+				continue
+			}
+			t, _ := m["tag"].(string)
+			if strings.HasPrefix(t, "surfshark-") && !seenOutTags[t] {
+				continue
+			}
+			if t != "" {
+				outIndexByTag[t] = len(pruned)
+			}
+			pruned = append(pruned, ro)
+		}
+		rawOutbounds = pruned
+	}
 	cfg["outbounds"] = rawOutbounds
 
 	for _, r := range routes {
@@ -1565,8 +1691,8 @@ func (s *SurfsharkService) SetupPerUserSmartRouting(req SurfsharkPerUserRequest)
 		cfg["burstObservatory"] = map[string]any{
 			"subjectSelector": outTags,
 			"pingConfig": map[string]any{
-				"destination":  "https://www.instagram.com/",
-				"connectivity": "https://www.google.com/generate_204",
+				"destination":  "https://www.google.com/generate_204",
+				"connectivity": "https://www.instagram.com/",
 				"interval":     "30s",
 				"timeout":      "5s",
 				"sampling":     3,
@@ -1577,7 +1703,7 @@ func (s *SurfsharkService) SetupPerUserSmartRouting(req SurfsharkPerUserRequest)
 		balEntry := map[string]any{
 			"tag":         "surfshark-auto",
 			"selector":    outTags,
-			"strategy":    map[string]any{"type": "leastLoad"},
+			"strategy":    map[string]any{"type": "leastPing"},
 			"fallbackTag": outTags[0],
 		}
 		replaced := false

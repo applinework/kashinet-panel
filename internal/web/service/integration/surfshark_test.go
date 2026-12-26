@@ -2,9 +2,12 @@ package integration
 
 import (
 	"encoding/json"
+	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	wgutil "github.com/mhsanaei/3x-ui/v3/internal/util/wireguard"
 )
@@ -97,5 +100,63 @@ func TestVlessRouteRangeAvoidsUUIDv4(t *testing.T) {
 	}
 	if SetupPerUserDefaultMode("") != "clean_single" {
 		t.Fatalf("expected default mode clean_single")
+	}
+}
+
+func TestComputeServerScorePrioritizesLowPing(t *testing.T) {
+	fast := SurfsharkServerBenchResult{Success: true, PingMs: 25, DownloadMbps: 60, FragmentationOK: true}
+	mid := SurfsharkServerBenchResult{Success: true, PingMs: 75, DownloadMbps: 75, FragmentationOK: true}
+	slow := SurfsharkServerBenchResult{Success: true, PingMs: 240, DownloadMbps: 80, FragmentationOK: true}
+
+	if computeServerScore(fast, false) <= computeServerScore(mid, false) {
+		t.Fatalf("expected 25ms/60Mbps (%.1f) to outscore 75ms/75Mbps (%.1f)",
+			computeServerScore(fast, false), computeServerScore(mid, false))
+	}
+	if computeServerScore(mid, false) <= computeServerScore(slow, false) {
+		t.Fatalf("expected 75ms/75Mbps (%.1f) to outscore 240ms/80Mbps (%.1f)",
+			computeServerScore(mid, false), computeServerScore(slow, false))
+	}
+}
+
+func TestDialViaLoopbackSocks5(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	defer ln.Close()
+
+	go func() {
+		conn, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		greet := make([]byte, 3)
+		if _, err := io.ReadFull(conn, greet); err != nil {
+			return
+		}
+		_, _ = conn.Write([]byte{0x05, 0x00})
+		hdr := make([]byte, 4)
+		if _, err := io.ReadFull(conn, hdr); err != nil {
+			return
+		}
+		addrLen := 4
+		if hdr[3] == 0x03 {
+			b := make([]byte, 1)
+			_, _ = io.ReadFull(conn, b)
+			addrLen = int(b[0])
+		}
+		rest := make([]byte, addrLen+2)
+		_, _ = io.ReadFull(conn, rest)
+		time.Sleep(15 * time.Millisecond)
+		_, _ = conn.Write([]byte{0x05, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
+	}()
+
+	ms, err := dialViaLoopbackSocks5(ln.Addr().String(), "89.42.196.130", 2057, 2*time.Second)
+	if err != nil {
+		t.Fatalf("dialViaLoopbackSocks5 failed: %v", err)
+	}
+	if ms < 10 {
+		t.Fatalf("expected >=10ms RTT from mock SOCKS5 server, got %dms", ms)
 	}
 }
