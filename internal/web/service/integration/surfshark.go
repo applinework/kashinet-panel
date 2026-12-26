@@ -30,7 +30,7 @@ import (
 const (
 	surfsharkDefaultAddress = "10.14.0.2/32"
 	surfsharkDefaultPort    = 51820
-	surfsharkDefaultMTU     = 1280
+	surfsharkDefaultMTU     = 1360
 	surfsharkDirectMTU      = 1400
 	surfsharkHybridMTU      = 1340
 	surfsharkCacheTTL       = 5 * time.Minute
@@ -647,7 +647,7 @@ func (s *SurfsharkService) GuardStickyBalancer() {
 		return
 	}
 	pinnedSnap, ok := obs[pinned]
-	if !ok || !pinnedSnap.Alive || pinnedSnap.Delay <= 0 || pinnedSnap.Delay > 350 {
+	if !ok || !pinnedSnap.Alive || pinnedSnap.Delay <= 0 || pinnedSnap.Delay > 220 || (bestDelay < 60 && pinnedSnap.Delay > 115) {
 		if bestTag != pinned {
 			_ = xraySvc.OverrideBalancer("surfshark-auto", bestTag)
 		}
@@ -1010,6 +1010,9 @@ func computeServerScore(r SurfsharkServerBenchResult, hasIranTarget bool) float6
 	}
 	if r.JitterMs > 60 {
 		score -= math.Min(8.0, float64(r.JitterMs-60)/15.0)
+	}
+	if r.Packet64KMs > 150 {
+		score -= math.Min(15.0, float64(r.Packet64KMs-150)/18.0)
 	}
 	if score < 0 {
 		return 0
@@ -1887,8 +1890,8 @@ func (s *SurfsharkService) SetupPerUserSmartRouting(req SurfsharkPerUserRequest)
 	}
 
 	var apiRules []any
+	var blockRules []any
 	var otherRules []any
-	hasQuicBlock := false
 	for _, er := range existingRules {
 		m, ok := er.(map[string]any)
 		if !ok {
@@ -1908,15 +1911,25 @@ func (s *SurfsharkService) SetupPerUserSmartRouting(req SurfsharkPerUserRequest)
 		}
 		if netStr, _ := m["network"].(string); strings.EqualFold(netStr, "udp") {
 			if portStr, _ := m["port"].(string); strings.TrimSpace(portStr) == "443" {
-				hasQuicBlock = true
+				// Always re-emit the QUIC block right after apiRules (before surfshark-auto).
+				continue
+			}
+		}
+		if outStr, _ := m["outboundTag"].(string); outStr == "blocked" {
+			blockRules = append(blockRules, er)
+			continue
+		}
+		if netStr, _ := m["network"].(string); strings.EqualFold(netStr, "tcp,udp") {
+			if bt, _ := m["balancerTag"].(string); bt == "surfshark-auto" {
+				continue
 			}
 		}
 		otherRules = append(otherRules, er)
 	}
 
-	filtered := make([]any, 0, len(apiRules)+len(routes)+len(otherRules)+3)
+	filtered := make([]any, 0, len(apiRules)+len(blockRules)+len(routes)+len(otherRules)+4)
 	filtered = append(filtered, apiRules...)
-	if blockQuic && !hasQuicBlock {
+	if blockQuic {
 		filtered = append(filtered, map[string]any{
 			"type":        "field",
 			"network":     "udp",
@@ -1924,6 +1937,7 @@ func (s *SurfsharkService) SetupPerUserSmartRouting(req SurfsharkPerUserRequest)
 			"outboundTag": "blocked",
 		})
 	}
+	filtered = append(filtered, blockRules...)
 	for _, r := range routes {
 		filtered = append(filtered, r)
 	}
@@ -1943,6 +1957,21 @@ func (s *SurfsharkService) SetupPerUserSmartRouting(req SurfsharkPerUserRequest)
 		}
 	}
 	filtered = append(filtered, otherRules...)
+	if mode == "clean_single" && len(outTags) > 0 {
+		if appAware && len(outTags) > 1 {
+			filtered = append(filtered, map[string]any{
+				"type":        "field",
+				"network":     "tcp,udp",
+				"balancerTag": "surfshark-auto",
+			})
+		} else {
+			filtered = append(filtered, map[string]any{
+				"type":        "field",
+				"network":     "tcp,udp",
+				"outboundTag": outTags[0],
+			})
+		}
+	}
 	routing["rules"] = filtered
 
 	updatedTpl, err := json.MarshalIndent(cfg, "", "  ")

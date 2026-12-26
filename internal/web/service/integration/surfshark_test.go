@@ -66,10 +66,10 @@ func TestSurfsharkGetClustersAndBuildOutbound(t *testing.T) {
 
 	priv, _, _ := wgutil.GenerateWireguardKeypair()
 	creds, _ := ParseSurfsharkInput(priv, "tunneled")
-	if surfsharkDefaultMTU != 1280 {
-		t.Fatalf("expected default tunneled MTU 1280, got %d", surfsharkDefaultMTU)
+	if surfsharkDefaultMTU != 1360 {
+		t.Fatalf("expected default tunneled MTU 1360, got %d", surfsharkDefaultMTU)
 	}
-	ob := BuildWireGuardOutbound(creds, clusters[0], "", 1280, 25, true)
+	ob := BuildWireGuardOutbound(creds, clusters[0], "", 1360, 25, true)
 	if ob["tag"] != "surfshark-tr-ist" || ob["protocol"] != "wireguard" {
 		t.Fatalf("unexpected outbound: %+v", ob)
 	}

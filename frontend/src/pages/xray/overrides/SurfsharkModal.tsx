@@ -185,7 +185,7 @@ function loadColor(load: number): string {
 function defaultMtuForMode(mode: 'tunneled' | 'direct' | 'hybrid'): number {
   if (mode === 'direct') return 1400;
   if (mode === 'hybrid') return 1340;
-  return 1280;
+  return 1360;
 }
 
 export default function SurfsharkModal({
@@ -207,7 +207,7 @@ export default function SurfsharkModal({
   const [data, setData] = useState<SurfsharkData | null>(null);
   const [keyInput, setKeyInput] = useState('');
   const [mode, setMode] = useState<'tunneled' | 'direct' | 'hybrid'>('tunneled');
-  const [mtu, setMtu] = useState<number>(1280);
+  const [mtu, setMtu] = useState<number>(1360);
   const [keepAlive, setKeepAlive] = useState<number>(25);
   const [useKernelTun, setUseKernelTun] = useState<boolean>(true);
 
