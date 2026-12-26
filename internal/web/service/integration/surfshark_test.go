@@ -2,12 +2,9 @@ package integration
 
 import (
 	"encoding/json"
-	"io"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"testing"
-	"time"
 
 	wgutil "github.com/mhsanaei/3x-ui/v3/internal/util/wireguard"
 )
@@ -69,9 +66,15 @@ func TestSurfsharkGetClustersAndBuildOutbound(t *testing.T) {
 
 	priv, _, _ := wgutil.GenerateWireguardKeypair()
 	creds, _ := ParseSurfsharkInput(priv, "tunneled")
-	ob := BuildWireGuardOutbound(creds, clusters[0], "", 1320, 25, true)
+	if surfsharkDefaultMTU != 1280 {
+		t.Fatalf("expected default tunneled MTU 1280, got %d", surfsharkDefaultMTU)
+	}
+	ob := BuildWireGuardOutbound(creds, clusters[0], "", 1280, 25, true)
 	if ob["tag"] != "surfshark-tr-ist" || ob["protocol"] != "wireguard" {
 		t.Fatalf("unexpected outbound: %+v", ob)
+	}
+	if ob["targetStrategy"] != "ForceIPv4" {
+		t.Fatalf("expected targetStrategy ForceIPv4, got %+v", ob["targetStrategy"])
 	}
 }
 
@@ -122,48 +125,5 @@ func TestComputeServerScorePrioritizesLowPing(t *testing.T) {
 	if computeServerScore(healthyDeep, false) <= computeServerScore(deadDeep, false) {
 		t.Fatalf("expected healthy deep-probed exit (%.1f) to outscore 0-Mbps exit (%.1f)",
 			computeServerScore(healthyDeep, false), computeServerScore(deadDeep, false))
-	}
-}
-
-func TestDialViaLoopbackSocks5(t *testing.T) {
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("listen: %v", err)
-	}
-	defer ln.Close()
-
-	go func() {
-		conn, err := ln.Accept()
-		if err != nil {
-			return
-		}
-		defer conn.Close()
-		greet := make([]byte, 3)
-		if _, err := io.ReadFull(conn, greet); err != nil {
-			return
-		}
-		_, _ = conn.Write([]byte{0x05, 0x00})
-		hdr := make([]byte, 4)
-		if _, err := io.ReadFull(conn, hdr); err != nil {
-			return
-		}
-		addrLen := 4
-		if hdr[3] == 0x03 {
-			b := make([]byte, 1)
-			_, _ = io.ReadFull(conn, b)
-			addrLen = int(b[0])
-		}
-		rest := make([]byte, addrLen+2)
-		_, _ = io.ReadFull(conn, rest)
-		time.Sleep(15 * time.Millisecond)
-		_, _ = conn.Write([]byte{0x05, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
-	}()
-
-	ms, err := dialViaLoopbackSocks5(ln.Addr().String(), "89.42.196.130", 2057, 2*time.Second)
-	if err != nil {
-		t.Fatalf("dialViaLoopbackSocks5 failed: %v", err)
-	}
-	if ms < 10 {
-		t.Fatalf("expected >=10ms RTT from mock SOCKS5 server, got %dms", ms)
 	}
 }

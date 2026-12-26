@@ -185,7 +185,7 @@ function loadColor(load: number): string {
 function defaultMtuForMode(mode: 'tunneled' | 'direct' | 'hybrid'): number {
   if (mode === 'direct') return 1400;
   if (mode === 'hybrid') return 1340;
-  return 1320;
+  return 1280;
 }
 
 export default function SurfsharkModal({
@@ -207,7 +207,7 @@ export default function SurfsharkModal({
   const [data, setData] = useState<SurfsharkData | null>(null);
   const [keyInput, setKeyInput] = useState('');
   const [mode, setMode] = useState<'tunneled' | 'direct' | 'hybrid'>('tunneled');
-  const [mtu, setMtu] = useState<number>(1320);
+  const [mtu, setMtu] = useState<number>(1280);
   const [keepAlive, setKeepAlive] = useState<number>(25);
   const [useKernelTun, setUseKernelTun] = useState<boolean>(true);
 
@@ -240,8 +240,8 @@ export default function SurfsharkModal({
 
   const [autoRotate, setAutoRotate] = useState<SurfsharkAutoRotateConfig>({
     enabled: false,
-    intervalHours: 3,
-    topN: 6,
+    intervalHours: 6,
+    topN: 3,
     scope: 'nearby',
     blockQuic: true,
   });
@@ -386,6 +386,12 @@ export default function SurfsharkModal({
   const buildOutbound = (cluster: SurfsharkCluster, mtuOverride?: number) => ({
     tag: sanitizeTag(cluster.connectionName),
     protocol: 'wireguard',
+    targetStrategy: 'ForceIPv4',
+    streamSettings: {
+      sockopt: {
+        domainStrategy: 'UseIPv4',
+      },
+    },
     settings: {
       secretKey: data?.privateKey || '',
       address: [data?.address || '10.14.0.2/32'],

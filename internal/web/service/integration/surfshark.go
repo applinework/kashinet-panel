@@ -10,7 +10,6 @@ import (
 	"math"
 	"net"
 	"net/http"
-	"net/url"
 	"regexp"
 	"slices"
 	"sort"
@@ -31,13 +30,13 @@ import (
 const (
 	surfsharkDefaultAddress = "10.14.0.2/32"
 	surfsharkDefaultPort    = 51820
-	surfsharkDefaultMTU     = 1320
+	surfsharkDefaultMTU     = 1280
 	surfsharkDirectMTU      = 1400
 	surfsharkHybridMTU      = 1340
 	surfsharkCacheTTL       = 5 * time.Minute
 	surfsharkMaxBench       = 150
 	surfsharkDefaultBench   = 8
-	surfsharkBenchChunkSize = 24
+	surfsharkBenchChunkSize = 4
 )
 
 var (
@@ -51,6 +50,10 @@ var (
 	surfsharkCacheAt   time.Time
 
 	surfsharkRotateMu sync.Mutex
+
+	surfsharkGuardMu          sync.Mutex
+	surfsharkDegradeCandidate string
+	surfsharkDegradeStreak    int
 
 	surfsharkBatchRunner = outbound.WithOutboundsBatchClients
 )
@@ -371,9 +374,12 @@ func (s *SurfsharkService) SaveAutoRotateConfig(cfg SurfsharkAutoRotateConfig) (
 		return nil, err
 	}
 	if cfg.IntervalHours < 1 || cfg.IntervalHours > 72 {
-		cfg.IntervalHours = 3
+		cfg.IntervalHours = 6
 	}
-	if cfg.TopN < 2 || cfg.TopN > 30 {
+	if cfg.TopN < 2 || cfg.TopN > 10 {
+		cfg.TopN = 3
+	}
+	if cfg.TopN > 6 {
 		cfg.TopN = 6
 	}
 	switch strings.ToLower(strings.TrimSpace(cfg.Scope)) {
@@ -415,11 +421,14 @@ func (s *SurfsharkService) RunAutoRotate() (*SurfsharkAutoRotateConfig, error) {
 		return nil, common.NewError("Surfshark PrivateKey is not configured")
 	}
 	cfg := creds.AutoRotate
-	if cfg.TopN < 2 || cfg.TopN > 30 {
+	if cfg.TopN < 2 {
+		cfg.TopN = 3
+	}
+	if cfg.TopN > 6 {
 		cfg.TopN = 6
 	}
 	if cfg.IntervalHours < 1 {
-		cfg.IntervalHours = 3
+		cfg.IntervalHours = 6
 	}
 	benchReq := SurfsharkBenchmarkRequest{
 		ConnectionMode: creds.ConnectionMode,
@@ -429,13 +438,13 @@ func (s *SurfsharkService) RunAutoRotate() (*SurfsharkAutoRotateConfig, error) {
 	switch cfg.Scope {
 	case "all":
 		benchReq.ScanAllCountries = true
-		benchReq.MaxServers = 120
+		benchReq.MaxServers = 16
 	case "custom":
 		benchReq.CountryCodes = cfg.CountryCodes
-		benchReq.MaxServers = max(12, cfg.TopN*2)
+		benchReq.MaxServers = min(12, max(6, cfg.TopN*2))
 	default:
-		benchReq.CountryCodes = []string{"DE", "NL", "BE", "FR", "AT", "CH", "LU", "FI", "GB", "TR", "BG", "AE", "IT", "SE"}
-		benchReq.MaxServers = 14
+		benchReq.CountryCodes = []string{"DE", "NL", "AT", "CH", "BE", "FR", "LU", "IT"}
+		benchReq.MaxServers = 8
 	}
 	bench, err := s.RunBenchmark(benchReq)
 	if err != nil {
@@ -445,6 +454,9 @@ func (s *SurfsharkService) RunAutoRotate() (*SurfsharkAutoRotateConfig, error) {
 	bestPing := int64(0)
 	for _, sr := range bench.ServerResults {
 		if !sr.Success {
+			continue
+		}
+		if sr.DeepProbed && (!sr.FragmentationOK || sr.DownloadMbps < 2.0) {
 			continue
 		}
 		if bestPing == 0 {
@@ -463,10 +475,12 @@ func (s *SurfsharkService) RunAutoRotate() (*SurfsharkAutoRotateConfig, error) {
 	}
 	mtu := creds.RecommendedMTU
 	if mtu < 1280 || mtu > 1400 {
-		mtu = 1360
+		mtu = surfsharkDefaultMTU
 	}
-	if len(creds.IranServers) > 0 && mtu > 1360 {
-		mtu = 1360
+	if len(creds.IranServers) > 0 || creds.ConnectionMode == "tunneled" {
+		if mtu > surfsharkDefaultMTU {
+			mtu = surfsharkDefaultMTU
+		}
 	}
 	obs := make([]map[string]any, 0, len(winners))
 	countries := make([]SurfsharkCountryTarget, 0, len(winners))
@@ -523,7 +537,144 @@ func (s *SurfsharkService) RunAutoRotate() (*SurfsharkAutoRotateConfig, error) {
 	return &creds.AutoRotate, nil
 }
 
-// CheckAndRunScheduledRotate runs Autopilot rotation if enabled and due.
+// fetchLiveSurfsharkObservatory reads Xray's live /debug/vars observatory map
+// for all surfshark-* outbounds.
+func fetchLiveSurfsharkObservatory(tmpl string) map[string]service.ObsTagSnapshot {
+	if strings.TrimSpace(tmpl) == "" {
+		return nil
+	}
+	var parsed struct {
+		Metrics *struct {
+			Listen string `json:"listen"`
+		} `json:"metrics"`
+	}
+	if err := json.Unmarshal([]byte(tmpl), &parsed); err != nil || parsed.Metrics == nil {
+		return nil
+	}
+	listen := strings.TrimSpace(parsed.Metrics.Listen)
+	if listen == "" {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, fmt.Sprintf("http://%s/debug/vars", listen), nil)
+	if err != nil {
+		return nil
+	}
+	client := &http.Client{Timeout: 1500 * time.Millisecond}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil
+	}
+	var payload struct {
+		Observatory map[string]struct {
+			Alive       bool   `json:"alive"`
+			Delay       int64  `json:"delay"`
+			OutboundTag string `json:"outbound_tag"`
+		} `json:"observatory"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
+		return nil
+	}
+	out := make(map[string]service.ObsTagSnapshot)
+	for key, e := range payload.Observatory {
+		tag := e.OutboundTag
+		if tag == "" {
+			tag = key
+		}
+		if !strings.HasPrefix(tag, "surfshark-") {
+			continue
+		}
+		out[tag] = service.ObsTagSnapshot{
+			Tag:   tag,
+			Alive: e.Alive,
+			Delay: e.Delay,
+		}
+	}
+	return out
+}
+
+// GuardStickyBalancer pins surfshark-auto onto the best healthy outbound and
+// only switches on failure/timeout (>350ms) or sustained degradation (>=40ms
+// and <=0.65x delay for 2 consecutive ticks), preventing IP ping-pong.
+func (s *SurfsharkService) GuardStickyBalancer() {
+	xraySvc := &service.XrayService{}
+	if !xraySvc.IsXrayRunning() {
+		return
+	}
+	tmpl, err := s.GetXrayConfigTemplate()
+	if err != nil || !strings.Contains(tmpl, "surfshark-auto") {
+		return
+	}
+	obs := fetchLiveSurfsharkObservatory(tmpl)
+	statuses, err := xraySvc.GetBalancersStatus([]string{"surfshark-auto"})
+	if err != nil || len(statuses) == 0 || !statuses[0].Running {
+		return
+	}
+	pinned := strings.TrimSpace(statuses[0].Override)
+
+	var bestTag string
+	var bestDelay int64
+	for tag, snap := range obs {
+		if !snap.Alive || snap.Delay <= 0 {
+			continue
+		}
+		if bestTag == "" || snap.Delay < bestDelay {
+			bestTag = tag
+			bestDelay = snap.Delay
+		}
+	}
+
+	surfsharkGuardMu.Lock()
+	defer surfsharkGuardMu.Unlock()
+
+	if len(obs) == 0 || bestTag == "" {
+		if pinned != "" {
+			_ = xraySvc.OverrideBalancer("surfshark-auto", "")
+		}
+		surfsharkDegradeCandidate = ""
+		surfsharkDegradeStreak = 0
+		return
+	}
+	if pinned == "" {
+		_ = xraySvc.OverrideBalancer("surfshark-auto", bestTag)
+		surfsharkDegradeCandidate = ""
+		surfsharkDegradeStreak = 0
+		return
+	}
+	pinnedSnap, ok := obs[pinned]
+	if !ok || !pinnedSnap.Alive || pinnedSnap.Delay <= 0 || pinnedSnap.Delay > 350 {
+		if bestTag != pinned {
+			_ = xraySvc.OverrideBalancer("surfshark-auto", bestTag)
+		}
+		surfsharkDegradeCandidate = ""
+		surfsharkDegradeStreak = 0
+		return
+	}
+	if bestTag != pinned && (pinnedSnap.Delay-bestDelay) >= 40 && float64(bestDelay) <= float64(pinnedSnap.Delay)*0.65 {
+		if surfsharkDegradeCandidate == bestTag {
+			surfsharkDegradeStreak++
+		} else {
+			surfsharkDegradeCandidate = bestTag
+			surfsharkDegradeStreak = 1
+		}
+		if surfsharkDegradeStreak >= 2 {
+			_ = xraySvc.OverrideBalancer("surfshark-auto", bestTag)
+			surfsharkDegradeCandidate = ""
+			surfsharkDegradeStreak = 0
+		}
+		return
+	}
+	surfsharkDegradeCandidate = ""
+	surfsharkDegradeStreak = 0
+}
+
+// CheckAndRunScheduledRotate runs Autopilot rotation only when due AND the
+// active Surfshark pool is degraded (health-gated to prevent unnecessary storms).
 func (s *SurfsharkService) CheckAndRunScheduledRotate() {
 	creds, err := s.GetData()
 	if err != nil || !creds.HasKey || !creds.AutoRotate.Enabled || creds.AutoRotate.IntervalHours < 1 {
@@ -531,9 +682,35 @@ func (s *SurfsharkService) CheckAndRunScheduledRotate() {
 	}
 	now := time.Now().Unix()
 	intervalSec := int64(creds.AutoRotate.IntervalHours) * 3600
-	if creds.AutoRotate.LastRotateAt == 0 || now-creds.AutoRotate.LastRotateAt >= intervalSec {
-		_, _ = s.RunAutoRotate()
+	if creds.AutoRotate.LastRotateAt > 0 && now-creds.AutoRotate.LastRotateAt < intervalSec {
+		return
 	}
+	if creds.AutoRotate.LastRotateAt > 0 {
+		tmpl, _ := s.GetXrayConfigTemplate()
+		obs := fetchLiveSurfsharkObservatory(tmpl)
+		total := len(obs)
+		aliveCount := 0
+		var bestTag string
+		var bestDelay int64
+		for tag, snap := range obs {
+			if snap.Alive && snap.Delay > 0 {
+				aliveCount++
+				if bestTag == "" || snap.Delay < bestDelay {
+					bestTag = tag
+					bestDelay = snap.Delay
+				}
+			}
+		}
+		if aliveCount >= 2 && bestDelay > 0 && bestDelay <= 85 {
+			creds.AutoRotate.LastRotateAt = now
+			creds.AutoRotate.LastRotateSummary = fmt.Sprintf("Healthy — skipped benchmark (%s at %dms, %d/%d alive)", bestTag, bestDelay, aliveCount, total)
+			if raw, mErr := json.Marshal(creds); mErr == nil {
+				_ = s.SetSurfshark(string(raw))
+			}
+			return
+		}
+	}
+	_, _ = s.RunAutoRotate()
 }
 
 // GetData returns the stored Surfshark credentials and live host kernel TUN capability.
@@ -549,8 +726,8 @@ func (s *SurfsharkService) GetData() (*SurfsharkCredentials, error) {
 		RecommendedMTU:     surfsharkDefaultMTU,
 		KernelTunSupported: !xray.KernelTunBlocked(),
 		AutoRotate: SurfsharkAutoRotateConfig{
-			IntervalHours: 3,
-			TopN:          6,
+			IntervalHours: 6,
+			TopN:          3,
 			Scope:         "nearby",
 			BlockQUIC:     true,
 		},
@@ -683,8 +860,14 @@ func BuildWireGuardOutbound(creds *SurfsharkCredentials, cluster SurfsharkCluste
 		noKernelTun = false
 	}
 	return map[string]any{
-		"tag":      tag,
-		"protocol": "wireguard",
+		"tag":            tag,
+		"protocol":       "wireguard",
+		"targetStrategy": "ForceIPv4",
+		"streamSettings": map[string]any{
+			"sockopt": map[string]any{
+				"domainStrategy": "UseIPv4",
+			},
+		},
 		"settings": map[string]any{
 			"secretKey":   creds.PrivateKey,
 			"address":     []string{normalizeSurfsharkAddress(creds.Address)},
@@ -858,61 +1041,10 @@ func normalizeIranTarget(raw string) (host string, port string) {
 	return strings.Trim(strings.TrimSpace(s), "[]"), ""
 }
 
-// dialViaLoopbackSocks5 performs a minimal RFC 1928 SOCKS5 no-auth CONNECT
-// handshake to targetHost:targetPort through a local SOCKS5 proxy and returns
-// the remote TCP connect RTT in milliseconds.
-func dialViaLoopbackSocks5(socksHost, targetHost string, targetPort int, timeout time.Duration) (int64, error) {
-	conn, err := net.DialTimeout("tcp", socksHost, timeout)
-	if err != nil {
-		return 0, err
-	}
-	defer conn.Close()
-	_ = conn.SetDeadline(time.Now().Add(timeout))
-
-	// Greeting: VER=5, NMETHODS=1, METHOD=0 (no auth).
-	if _, err := conn.Write([]byte{0x05, 0x01, 0x00}); err != nil {
-		return 0, err
-	}
-	greetResp := make([]byte, 2)
-	if _, err := io.ReadFull(conn, greetResp); err != nil {
-		return 0, err
-	}
-	if greetResp[0] != 0x05 || greetResp[1] != 0x00 {
-		return 0, fmt.Errorf("socks5 auth rejected: %v", greetResp)
-	}
-
-	req := make([]byte, 0, 7+len(targetHost))
-	req = append(req, 0x05, 0x01, 0x00)
-	if ip := net.ParseIP(targetHost).To4(); ip != nil {
-		req = append(req, 0x01)
-		req = append(req, ip...)
-	} else {
-		if len(targetHost) > 255 {
-			return 0, errors.New("target host too long")
-		}
-		req = append(req, 0x03, byte(len(targetHost)))
-		req = append(req, targetHost...)
-	}
-	req = append(req, byte(targetPort>>8), byte(targetPort&0xff))
-
-	start := time.Now()
-	if _, err := conn.Write(req); err != nil {
-		return 0, err
-	}
-	hdr := make([]byte, 4)
-	if _, err := io.ReadFull(conn, hdr); err != nil {
-		return 0, err
-	}
-	elapsed := max(time.Since(start).Milliseconds(), 1)
-	if hdr[0] != 0x05 || hdr[1] != 0x00 {
-		return 0, fmt.Errorf("socks5 connect failed: rep=%d", hdr[1])
-	}
-	return elapsed, nil
-}
-
-// measureIranRTT measures real upstream round-trip latency through the Surfshark
-// SOCKS5 proxy client to the user's Iran server IP/host (supports nginx-pro TCP
-// passthrough tunnels via SOCKS5 CONNECT with HTTP HEAD fallback).
+// measureIranRTT measures real upstream HTTP/TLS round-trip latency through the
+// Surfshark proxy client to the user's Iran server IP/host. Loopback SOCKS5
+// CONNECT timing is intentionally avoided because Xray replies locally before
+// the remote WireGuard handshake finishes.
 func measureIranRTT(client *http.Client, iranAddr string) int64 {
 	host, port := normalizeIranTarget(iranAddr)
 	if host == "" || isPrivateIranHost(host) {
@@ -923,36 +1055,8 @@ func measureIranRTT(client *http.Client, iranAddr string) int64 {
 		return 0
 	}
 
-	// Prefer direct SOCKS5 TCP CONNECT timing so pure TCP/REALITY nginx-pro
-	// stream forwarders report accurate RTT even without HTTP on the port.
-	if baseTr.Proxy != nil {
-		if proxyURL, pErr := baseTr.Proxy(&http.Request{URL: &url.URL{Scheme: "https", Host: host}}); pErr == nil && proxyURL != nil && proxyURL.Host != "" {
-			var ports []int
-			if port != "" {
-				if p, err := strconv.Atoi(port); err == nil && p > 0 && p <= 65535 {
-					ports = []int{p}
-				}
-			}
-			if len(ports) == 0 {
-				ports = []int{443, 2057, 80, 8443}
-			}
-			for _, p := range ports {
-				var best int64
-				for range 2 {
-					ms, err := dialViaLoopbackSocks5(proxyURL.Host, host, p, 3000*time.Millisecond)
-					if err == nil && (best == 0 || ms < best) {
-						best = ms
-					}
-				}
-				if best > 0 {
-					return best
-				}
-			}
-		}
-	}
-
 	clonedTr := baseTr.Clone()
-	clonedTr.TLSClientConfig = &tls.Config{InsecureSkipVerify: true}
+	clonedTr.TLSClientConfig = &tls.Config{InsecureSkipVerify: true, ServerName: "www.speedtest.net"}
 	probeClient := &http.Client{
 		Transport: clonedTr,
 		Timeout:   3500 * time.Millisecond,
@@ -966,7 +1070,8 @@ func measureIranRTT(client *http.Client, iranAddr string) int64 {
 	if port != "" {
 		urls = []string{
 			fmt.Sprintf("https://%s:%s/", host, port),
-			fmt.Sprintf("http://%s:%s/", host, port),
+			fmt.Sprintf("https://%s:443/", host),
+			fmt.Sprintf("http://%s:80/", host),
 		}
 	} else {
 		urls = []string{
@@ -988,7 +1093,7 @@ func measureIranRTT(client *http.Client, iranAddr string) int64 {
 			_ = resp.Body.Close()
 		}
 		cancel()
-		if err == nil {
+		if err == nil && elapsed >= 5 {
 			return elapsed
 		}
 	}
@@ -1151,6 +1256,9 @@ func (s *SurfsharkService) RunBenchmark(req SurfsharkBenchmarkRequest) (*Surfsha
 	// Run in chunks of surfsharkBenchChunkSize so large/all-country sweeps never overload one Xray process.
 	fastOnly := len(candidates) > 12
 	for start := 0; start < len(candidates); start += surfsharkBenchChunkSize {
+		if start > 0 {
+			time.Sleep(350 * time.Millisecond)
+		}
 		end := min(start+surfsharkBenchChunkSize, len(candidates))
 		chunk := candidates[start:end]
 		outbounds := make([]map[string]any, 0, len(chunk))
@@ -1197,6 +1305,8 @@ func (s *SurfsharkService) RunBenchmark(req SurfsharkBenchmarkRequest) (*Surfsha
 						ping, jitter, p4k, p64k, fragOK, mbps, e := measureMultiPacket(client)
 						if e != nil {
 							res.Error = e.Error()
+						} else if !fragOK || mbps < 2.0 {
+							res.Error = "insufficient throughput (<2 Mbps) or packet fragmentation"
 						} else {
 							res.Success = true
 							res.PingMs = ping
@@ -1233,11 +1343,11 @@ func (s *SurfsharkService) RunBenchmark(req SurfsharkBenchmarkRequest) (*Surfsha
 		return serverResults[i].PingMs < serverResults[j].PingMs
 	})
 
-	// Phase 2 for large/all-country sweeps: run deep multi-packet + Mbps speed test on Top 12 winners.
+	// Phase 2 for large/all-country sweeps: run deep multi-packet + Mbps speed test on Top 6 winners.
 	if fastOnly {
 		topCount := 0
 		for i := range serverResults {
-			if serverResults[i].Success && topCount < 12 {
+			if serverResults[i].Success && topCount < 6 {
 				topCount++
 			}
 		}
@@ -1257,7 +1367,7 @@ func (s *SurfsharkService) RunBenchmark(req SurfsharkBenchmarkRequest) (*Surfsha
 			}
 			_ = surfsharkBatchRunner(topObs, nil, nil, 8*time.Second, func(clients map[string]*http.Client) error {
 				var wg sync.WaitGroup
-				sem := make(chan struct{}, 4)
+				sem := make(chan struct{}, 2)
 				for i := range topCount {
 					tag := fmt.Sprintf("ss-deep-%d", i)
 					wg.Add(1)
@@ -1270,7 +1380,7 @@ func (s *SurfsharkService) RunBenchmark(req SurfsharkBenchmarkRequest) (*Surfsha
 							return
 						}
 						ping, jitter, p4k, p64k, fragOK, mbps, e := measureMultiPacket(client)
-						if e == nil {
+						if e == nil && fragOK && mbps >= 2.0 {
 							serverResults[idx].PingMs = ping
 							serverResults[idx].JitterMs = jitter
 							serverResults[idx].Packet4KMs = p4k
@@ -1281,7 +1391,11 @@ func (s *SurfsharkService) RunBenchmark(req SurfsharkBenchmarkRequest) (*Surfsha
 							serverResults[idx].Score = computeServerScore(serverResults[idx], hasIranTarget)
 						} else {
 							serverResults[idx].Success = false
-							serverResults[idx].Error = e.Error()
+							if e != nil {
+								serverResults[idx].Error = e.Error()
+							} else {
+								serverResults[idx].Error = "insufficient throughput (<2 Mbps) or packet fragmentation"
+							}
 						}
 					}(i, tag)
 				}
@@ -1401,6 +1515,44 @@ func SetupPerUserDefaultMode(mode string) string {
 	}
 }
 
+func ensureInboundAntiTimeout(base *model.Inbound) {
+	if base == nil || base.Id <= 0 {
+		return
+	}
+	db := database.GetDB()
+	sniffJSON := `{"enabled":true,"destOverride":["http","tls","quic","fakedns"],"metadataOnly":false,"routeOnly":true}`
+	if strings.TrimSpace(base.Sniffing) != sniffJSON {
+		_ = db.Model(base).Update("sniffing", sniffJSON).Error
+	}
+	var ss map[string]any
+	if err := json.Unmarshal([]byte(base.StreamSettings), &ss); err != nil || ss == nil {
+		return
+	}
+	sockopt, _ := ss["sockopt"].(map[string]any)
+	if sockopt == nil {
+		sockopt = map[string]any{}
+	}
+	changed := false
+	if v, ok := sockopt["tcpKeepAliveIdle"].(float64); !ok || v != 60 {
+		sockopt["tcpKeepAliveIdle"] = float64(60)
+		changed = true
+	}
+	if v, ok := sockopt["tcpKeepAliveInterval"].(float64); !ok || v != 15 {
+		sockopt["tcpKeepAliveInterval"] = float64(15)
+		changed = true
+	}
+	if v, ok := sockopt["tcpNoDelay"].(bool); !ok || !v {
+		sockopt["tcpNoDelay"] = true
+		changed = true
+	}
+	if changed {
+		ss["sockopt"] = sockopt
+		if raw, err := json.Marshal(ss); err == nil {
+			_ = db.Model(base).Update("stream_settings", string(raw)).Error
+		}
+	}
+}
+
 func vlessRouteForIndex(i int) string {
 	// Keep route IDs in 101..999 so they never collide with UUIDv4's 0x4000..0x4fff (16384..20479).
 	return strconv.Itoa(101 + i)
@@ -1445,9 +1597,8 @@ func (s *SurfsharkService) SetupPerUserSmartRouting(req SurfsharkPerUserRequest)
 		}
 		baseInboundTag = base.Tag
 
-		// Enable anti-stall sniffing on the single base inbound.
-		sniffJSON := `{"enabled":true,"destOverride":["http","tls","quic","fakedns"],"metadataOnly":false,"routeOnly":true}`
-		_ = db.Model(&base).Update("sniffing", sniffJSON).Error
+		// Enable anti-stall sniffing and TCP keepalive sockopt (idempotent for hot-apply).
+		ensureInboundAntiTimeout(&base)
 
 		// Remove managed ss-smart-* override hosts & SubBalancer so client sub shows STRICTLY 1 clean config.
 		_ = db.Where("inbound_id = ? AND group_id LIKE ?", base.Id, "ss-smart-%").Delete(&model.Host{}).Error
@@ -1475,9 +1626,8 @@ func (s *SurfsharkService) SetupPerUserSmartRouting(req SurfsharkPerUserRequest)
 		}
 		baseInboundTag = base.Tag
 
-		// Enable anti-stall sniffing on the single base inbound.
-		sniffJSON := `{"enabled":true,"destOverride":["http","tls","quic","fakedns"],"metadataOnly":false,"routeOnly":true}`
-		_ = db.Model(&base).Update("sniffing", sniffJSON).Error
+		// Enable anti-stall sniffing and TCP keepalive sockopt (idempotent for hot-apply).
+		ensureInboundAntiTimeout(&base)
 
 		// Replace only our managed ss-smart-* override hosts; preserve any custom user hosts.
 		_ = db.Where("inbound_id = ? AND group_id LIKE ?", base.Id, "ss-smart-%").Delete(&model.Host{}).Error
@@ -1698,15 +1848,19 @@ func (s *SurfsharkService) SetupPerUserSmartRouting(req SurfsharkPerUserRequest)
 	if appAware && len(outTags) > 0 {
 		delete(cfg, "burstObservatory")
 		cfg["observatory"] = map[string]any{
-			"subjectSelector":   outTags,
+			"subjectSelector":   []string{"surfshark-"},
 			"probeURL":          "https://www.google.com/generate_204",
-			"probeInterval":     "10s",
+			"probeInterval":     "15s",
 			"enableConcurrency": true,
+		}
+		selector := outTags
+		if req.PruneStaleSurfshark || mode == "clean_single" {
+			selector = []string{"surfshark-"}
 		}
 		rawBal, _ := routing["balancers"].([]any)
 		balEntry := map[string]any{
 			"tag":         "surfshark-auto",
-			"selector":    outTags,
+			"selector":    selector,
 			"strategy":    map[string]any{"type": "leastPing"},
 			"fallbackTag": outTags[0],
 		}
@@ -1800,7 +1954,7 @@ func (s *SurfsharkService) SetupPerUserSmartRouting(req SurfsharkPerUserRequest)
 	}
 	service.InvalidateSubData()
 	xraySvc := &service.XrayService{}
-	if err := xraySvc.RestartXray(true); err != nil {
+	if err := xraySvc.RestartXray(false); err != nil {
 		xraySvc.SetToNeedRestart()
 	}
 

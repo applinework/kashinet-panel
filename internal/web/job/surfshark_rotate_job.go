@@ -15,3 +15,17 @@ func NewSurfsharkRotateJob() *SurfsharkRotateJob {
 func (j *SurfsharkRotateJob) Run() {
 	j.surfsharkService.CheckAndRunScheduledRotate()
 }
+
+// SurfsharkGuardJob keeps surfshark-auto pinned to a healthy low-latency exit
+// with fast failover and anti-flap hysteresis to prevent mid-session IP jumps.
+type SurfsharkGuardJob struct {
+	surfsharkService integration.SurfsharkService
+}
+
+func NewSurfsharkGuardJob() *SurfsharkGuardJob {
+	return &SurfsharkGuardJob{}
+}
+
+func (j *SurfsharkGuardJob) Run() {
+	j.surfsharkService.GuardStickyBalancer()
+}
