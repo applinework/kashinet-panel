@@ -90,3 +90,12 @@ func TestSurfsharkScanAllAndIranScore(t *testing.T) {
 		t.Fatalf("expected low Iran RTT to outscore high Iran RTT")
 	}
 }
+
+func TestVlessRouteRangeAvoidsUUIDv4(t *testing.T) {
+	if r := vlessRouteForIndex(0); r != "101" {
+		t.Fatalf("expected route 101, got %s", r)
+	}
+	if SetupPerUserDefaultMode("") != "single_port" {
+		t.Fatalf("expected default mode single_port")
+	}
+}

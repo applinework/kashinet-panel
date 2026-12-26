@@ -153,7 +153,8 @@ export default function XrayPage() {
         const entry = {
           tag: balTag,
           selector: tags,
-          strategy: { type: 'leastPing' },
+          strategy: { type: 'leastLoad' },
+          fallbackTag: tags[0],
         };
         const bIdx = balancers.findIndex((b) => b.tag === balTag);
         if (bIdx >= 0) {
@@ -161,14 +162,18 @@ export default function XrayPage() {
         } else {
           balancers.push(entry);
         }
-        const obs = (tt.observatory ?? {}) as Record<string, unknown>;
-        const prevSubjects = Array.isArray(obs.subjectSelector)
-          ? (obs.subjectSelector as string[])
-          : [];
-        obs.subjectSelector = Array.from(new Set([...prevSubjects, ...tags]));
-        if (!obs.probeUrl) obs.probeUrl = 'https://www.google.com/generate_204';
-        if (!obs.probeInterval) obs.probeInterval = '30s';
-        tt.observatory = obs as never;
+        delete tt.observatory;
+        tt.burstObservatory = {
+          subjectSelector: tags,
+          pingConfig: {
+            destination: 'https://www.instagram.com/',
+            connectivity: 'https://www.google.com/generate_204',
+            interval: '30s',
+            timeout: '5s',
+            sampling: 3,
+            httpMethod: 'HEAD',
+          },
+        } as never;
       }
     });
   }

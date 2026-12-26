@@ -155,18 +155,22 @@ type SurfsharkCountryTarget struct {
 
 // SurfsharkPerUserRequest configures per-user/device smart country auto-selection.
 type SurfsharkPerUserRequest struct {
-	Mode              string                   `json:"mode"` // clone | bind
-	BaseInboundID     int                      `json:"baseInboundId"`
-	Countries         []SurfsharkCountryTarget `json:"countries"`
-	Outbounds         []map[string]any         `json:"outbounds,omitempty"`
-	CreateSubBalancer bool                     `json:"createSubBalancer"`
-	BalancerRemark    string                   `json:"balancerRemark"`
+	Mode                  string                   `json:"mode"` // single_port | clone | bind
+	BaseInboundID         int                      `json:"baseInboundId"`
+	Countries             []SurfsharkCountryTarget `json:"countries"`
+	Outbounds             []map[string]any         `json:"outbounds,omitempty"`
+	CreateSubBalancer     bool                     `json:"createSubBalancer"`
+	BalancerRemark        string                   `json:"balancerRemark"`
+	AppAwareObservatory   *bool                    `json:"appAwareObservatory,omitempty"`
+	BlockQUIC             *bool                    `json:"blockQuic,omitempty"`
+	HideCountriesInRawSub bool                     `json:"hideCountriesInRawSub,omitempty"`
 }
 
-// SurfsharkPerUserResult summarizes created/bound inbounds, routing rules, and SubBalancer.
+// SurfsharkPerUserResult summarizes created/bound inbounds, hosts, routing rules, and SubBalancer.
 type SurfsharkPerUserResult struct {
 	InboundIDs      []int    `json:"inboundIds"`
 	InboundTags     []string `json:"inboundTags"`
+	SinglePortHosts int      `json:"singlePortHosts,omitempty"`
 	RoutingRulesAdd int      `json:"routingRulesAdded"`
 	SubBalancerID   int      `json:"subBalancerId,omitempty"`
 	SubBalancerName string   `json:"subBalancerName,omitempty"`
@@ -1030,24 +1034,124 @@ func (s *SurfsharkService) RunBenchmark(req SurfsharkBenchmarkRequest) (*Surfsha
 	return resp, nil
 }
 
-// SetupPerUserSmartRouting provisions per-country inbound routes (clone or bind)
-// plus a client-side leastPing SubBalancer so each user's device automatically
-// connects through whichever Surfshark country has the lowest real ping on their ISP.
+func SetupPerUserDefaultMode(mode string) string {
+	switch strings.ToLower(strings.TrimSpace(mode)) {
+	case "clone":
+		return "clone"
+	case "bind":
+		return "bind"
+	default:
+		return "single_port"
+	}
+}
+
+func vlessRouteForIndex(i int) string {
+	// Keep route IDs in 101..999 so they never collide with UUIDv4's 0x4000..0x4fff (16384..20479).
+	return strconv.Itoa(101 + i)
+}
+
+// SetupPerUserSmartRouting provisions single-port vlessRoute hosts (default) or
+// per-country inbound routes (clone/bind), configures App-Aware burstObservatory
+// (Instagram + Google 3x burst / leastLoad), optionally blocks QUIC (UDP:443),
+// and upserts a client-side leastPing SubBalancer.
 func (s *SurfsharkService) SetupPerUserSmartRouting(req SurfsharkPerUserRequest) (*SurfsharkPerUserResult, error) {
 	if len(req.Countries) == 0 {
 		return nil, common.NewError("at least one country outbound target is required")
 	}
-	mode := strings.ToLower(strings.TrimSpace(req.Mode))
-	if mode == "" {
-		mode = "clone"
-	}
+	mode := SetupPerUserDefaultMode(req.Mode)
+	appAware := req.AppAwareObservatory == nil || *req.AppAwareObservatory
+	blockQuic := req.BlockQUIC == nil || *req.BlockQUIC
 
 	db := database.GetDB()
 	inboundIDs := make([]int, 0, len(req.Countries))
 	inboundTags := make([]string, 0, len(req.Countries))
 	routes := make([]map[string]any, 0, len(req.Countries))
+	outTags := make([]string, 0, len(req.Countries))
+	seenOutTags := map[string]bool{}
+	for _, tgt := range req.Countries {
+		ot := strings.TrimSpace(tgt.OutboundTag)
+		if ot != "" && !seenOutTags[ot] {
+			seenOutTags[ot] = true
+			outTags = append(outTags, ot)
+		}
+	}
+	singlePortHosts := 0
+	baseInboundTag := ""
 
-	if mode == "bind" {
+	switch mode {
+	case "single_port":
+		if req.BaseInboundID <= 0 {
+			return nil, common.NewError("baseInboundId is required in single_port mode")
+		}
+		var base model.Inbound
+		if err := db.First(&base, req.BaseInboundID).Error; err != nil {
+			return nil, common.NewErrorf("base inbound %d not found: %v", req.BaseInboundID, err)
+		}
+		if base.Protocol != model.VLESS {
+			return nil, common.NewError("single_port vlessRoute mode requires a VLESS base inbound; use clone/bind for other protocols")
+		}
+		baseInboundTag = base.Tag
+
+		// Enable anti-stall sniffing on the single base inbound.
+		sniffJSON := `{"enabled":true,"destOverride":["http","tls","quic","fakedns"],"metadataOnly":false,"routeOnly":true}`
+		_ = db.Model(&base).Update("sniffing", sniffJSON).Error
+
+		// Replace only our managed ss-smart-* override hosts; preserve any custom user hosts.
+		_ = db.Where("inbound_id = ? AND group_id LIKE ?", base.Id, "ss-smart-%").Delete(&model.Host{}).Error
+
+		hosts := make([]model.Host, 0, len(req.Countries)+1)
+		hosts = append(hosts, model.Host{
+			GroupId:     "ss-smart-0",
+			InboundId:   base.Id,
+			SortOrder:   1,
+			Remark:      "Auto-Best",
+			Security:    "same",
+			Tags:        []string{"surfshark-smart"},
+			RandomCount: 1,
+		})
+		for i, tgt := range req.Countries {
+			outTag := strings.TrimSpace(tgt.OutboundTag)
+			if outTag == "" {
+				continue
+			}
+			label := strings.TrimSpace(tgt.Country)
+			if label == "" {
+				label = strings.ToUpper(strings.TrimSpace(tgt.CountryCode))
+			}
+			if label == "" {
+				label = outTag
+			}
+			routeNum := vlessRouteForIndex(i)
+			var excl []string
+			if req.HideCountriesInRawSub {
+				excl = []string{"raw"}
+			}
+			hosts = append(hosts, model.Host{
+				GroupId:             fmt.Sprintf("ss-smart-%d", i+1),
+				InboundId:           base.Id,
+				SortOrder:           i + 2,
+				Remark:              label,
+				Security:            "same",
+				VlessRoute:          routeNum,
+				ExcludeFromSubTypes: excl,
+				Tags:                []string{"surfshark-smart"},
+				RandomCount:         1,
+			})
+			routes = append(routes, map[string]any{
+				"type":        "field",
+				"inboundTag":  []string{base.Tag},
+				"vlessRoute":  routeNum,
+				"outboundTag": outTag,
+			})
+		}
+		if err := db.Create(&hosts).Error; err != nil {
+			return nil, fmt.Errorf("failed to create single-port hosts: %w", err)
+		}
+		singlePortHosts = len(hosts)
+		inboundIDs = []int{base.Id}
+		inboundTags = []string{base.Tag}
+
+	case "bind":
 		for _, tgt := range req.Countries {
 			if tgt.InboundID <= 0 || strings.TrimSpace(tgt.OutboundTag) == "" {
 				return nil, common.NewError("each bound country target requires inboundId and outboundTag")
@@ -1064,7 +1168,7 @@ func (s *SurfsharkService) SetupPerUserSmartRouting(req SurfsharkPerUserRequest)
 				"outboundTag": strings.TrimSpace(tgt.OutboundTag),
 			})
 		}
-	} else {
+	default:
 		if req.BaseInboundID <= 0 {
 			return nil, common.NewError("baseInboundId is required in clone mode")
 		}
@@ -1119,7 +1223,6 @@ func (s *SurfsharkService) SetupPerUserSmartRouting(req SurfsharkPerUserRequest)
 			if err := db.Create(&clone).Error; err != nil {
 				return nil, err
 			}
-			// Copy client_inbounds mappings so Xray loads all existing clients on the cloned inbound immediately.
 			var baseLinks []model.ClientInbound
 			if err := db.Where("inbound_id = ?", base.Id).Find(&baseLinks).Error; err == nil && len(baseLinks) > 0 {
 				clonedLinks := make([]model.ClientInbound, 0, len(baseLinks))
@@ -1143,7 +1246,7 @@ func (s *SurfsharkService) SetupPerUserSmartRouting(req SurfsharkPerUserRequest)
 		}
 	}
 
-	// Inject inboundTag -> outboundTag rules into xrayTemplateConfig
+	// Update xrayTemplateConfig with outbounds, App-Aware burstObservatory, balancer & rules.
 	tpl, err := s.GetXrayConfigTemplate()
 	if err != nil {
 		return nil, err
@@ -1153,8 +1256,6 @@ func (s *SurfsharkService) SetupPerUserSmartRouting(req SurfsharkPerUserRequest)
 		return nil, fmt.Errorf("invalid xray template: %w", err)
 	}
 
-	// Upsert any unsaved Surfshark outbounds passed directly from the UI so
-	// routing rules never reference a missing outboundTag or lose unsaved state.
 	rawOutbounds, _ := cfg["outbounds"].([]any)
 	outIndexByTag := map[string]int{}
 	for i, ro := range rawOutbounds {
@@ -1190,29 +1291,108 @@ func (s *SurfsharkService) SetupPerUserSmartRouting(req SurfsharkPerUserRequest)
 		routing = map[string]any{}
 		cfg["routing"] = routing
 	}
+
+	if appAware && len(outTags) > 0 {
+		delete(cfg, "observatory")
+		cfg["burstObservatory"] = map[string]any{
+			"subjectSelector": outTags,
+			"pingConfig": map[string]any{
+				"destination":  "https://www.instagram.com/",
+				"connectivity": "https://www.google.com/generate_204",
+				"interval":     "30s",
+				"timeout":      "5s",
+				"sampling":     3,
+				"httpMethod":   "HEAD",
+			},
+		}
+		rawBal, _ := routing["balancers"].([]any)
+		balEntry := map[string]any{
+			"tag":         "surfshark-auto",
+			"selector":    outTags,
+			"strategy":    map[string]any{"type": "leastLoad"},
+			"fallbackTag": outTags[0],
+		}
+		replaced := false
+		for i, rb := range rawBal {
+			if m, ok := rb.(map[string]any); ok {
+				if t, _ := m["tag"].(string); t == "surfshark-auto" {
+					rawBal[i] = balEntry
+					replaced = true
+					break
+				}
+			}
+		}
+		if !replaced {
+			rawBal = append(rawBal, balEntry)
+		}
+		routing["balancers"] = rawBal
+	}
+
 	existingRules, _ := routing["rules"].([]any)
 	newRuleInboundSet := map[string]bool{}
 	for _, t := range inboundTags {
 		newRuleInboundSet[t] = true
 	}
-	filtered := make([]any, 0, len(existingRules)+len(routes))
-	for _, r := range routes {
-		filtered = append(filtered, r)
-	}
+
+	var apiRules []any
+	var otherRules []any
+	hasQuicBlock := false
 	for _, er := range existingRules {
 		m, ok := er.(map[string]any)
 		if !ok {
-			filtered = append(filtered, er)
+			otherRules = append(otherRules, er)
 			continue
 		}
 		if tags, ok := m["inboundTag"].([]any); ok && len(tags) == 1 {
-			if ts, ok := tags[0].(string); ok && newRuleInboundSet[ts] {
-				continue
+			if ts, ok := tags[0].(string); ok {
+				if ts == "api" {
+					apiRules = append(apiRules, er)
+					continue
+				}
+				if newRuleInboundSet[ts] {
+					continue
+				}
 			}
 		}
-		filtered = append(filtered, er)
+		if netStr, _ := m["network"].(string); strings.EqualFold(netStr, "udp") {
+			if portStr, _ := m["port"].(string); strings.TrimSpace(portStr) == "443" {
+				hasQuicBlock = true
+			}
+		}
+		otherRules = append(otherRules, er)
 	}
+
+	filtered := make([]any, 0, len(apiRules)+len(routes)+len(otherRules)+3)
+	filtered = append(filtered, apiRules...)
+	if blockQuic && !hasQuicBlock {
+		filtered = append(filtered, map[string]any{
+			"type":        "field",
+			"network":     "udp",
+			"port":        "443",
+			"outboundTag": "blocked",
+		})
+	}
+	for _, r := range routes {
+		filtered = append(filtered, r)
+	}
+	if mode == "single_port" && baseInboundTag != "" && len(outTags) > 0 {
+		if appAware && len(outTags) > 1 {
+			filtered = append(filtered, map[string]any{
+				"type":        "field",
+				"inboundTag":  []string{baseInboundTag},
+				"balancerTag": "surfshark-auto",
+			})
+		} else {
+			filtered = append(filtered, map[string]any{
+				"type":        "field",
+				"inboundTag":  []string{baseInboundTag},
+				"outboundTag": outTags[0],
+			})
+		}
+	}
+	filtered = append(filtered, otherRules...)
 	routing["rules"] = filtered
+
 	updatedTpl, err := json.MarshalIndent(cfg, "", "  ")
 	if err != nil {
 		return nil, err
@@ -1220,6 +1400,7 @@ func (s *SurfsharkService) SetupPerUserSmartRouting(req SurfsharkPerUserRequest)
 	if err := s.SaveXrayConfigTemplate(string(updatedTpl)); err != nil {
 		return nil, err
 	}
+	service.InvalidateSubData()
 	xraySvc := &service.XrayService{}
 	if err := xraySvc.RestartXray(true); err != nil {
 		xraySvc.SetToNeedRestart()
@@ -1228,6 +1409,7 @@ func (s *SurfsharkService) SetupPerUserSmartRouting(req SurfsharkPerUserRequest)
 	result := &SurfsharkPerUserResult{
 		InboundIDs:      inboundIDs,
 		InboundTags:     inboundTags,
+		SinglePortHosts: singlePortHosts,
 		RoutingRulesAdd: len(routes),
 	}
 
@@ -1237,18 +1419,34 @@ func (s *SurfsharkService) SetupPerUserSmartRouting(req SurfsharkPerUserRequest)
 			remark = "Smart Auto-Best (Surfshark)"
 		}
 		sbSvc := &service.SubBalancerService{}
-		sb, err := sbSvc.Create(&model.SubBalancer{
+		var existingSB *model.SubBalancer
+		if list, listErr := sbSvc.List(); listErr == nil {
+			for _, item := range list {
+				if item.Remark == remark {
+					existingSB = item
+					break
+				}
+			}
+		}
+		enabledTrue := true
+		if existingSB != nil {
+			existingSB.Strategy = "leastPing"
+			existingSB.InboundIds = inboundIDs
+			existingSB.SortOrder = 1
+			if sb, updErr := sbSvc.Update(existingSB.Id, existingSB, &enabledTrue); updErr == nil {
+				result.SubBalancerID = sb.Id
+				result.SubBalancerName = sb.Remark
+			}
+		} else if sb, cErr := sbSvc.Create(&model.SubBalancer{
 			Remark:     remark,
 			Strategy:   "leastPing",
 			InboundIds: inboundIDs,
 			Enabled:    true,
 			SortOrder:  1,
-		})
-		if err != nil {
-			return nil, err
+		}); cErr == nil {
+			result.SubBalancerID = sb.Id
+			result.SubBalancerName = sb.Remark
 		}
-		result.SubBalancerID = sb.Id
-		result.SubBalancerName = sb.Remark
 	}
 	return result, nil
 }

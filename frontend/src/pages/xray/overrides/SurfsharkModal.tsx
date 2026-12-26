@@ -204,10 +204,13 @@ export default function SurfsharkModal({
   const [benchResult, setBenchResult] = useState<BenchmarkResponse | null>(null);
 
   const [inbounds, setInbounds] = useState<InboundOption[]>([]);
-  const [perUserMode, setPerUserMode] = useState<'clone' | 'bind'>('clone');
+  const [perUserMode, setPerUserMode] = useState<'single_port' | 'clone' | 'bind'>('single_port');
   const [baseInboundId, setBaseInboundId] = useState<number | undefined>(undefined);
   const [selectedOutTags, setSelectedOutTags] = useState<string[]>([]);
   const [balancerRemark, setBalancerRemark] = useState('Smart Auto-Best (Surfshark)');
+  const [appAwareObs, setAppAwareObs] = useState(true);
+  const [blockQuic, setBlockQuic] = useState(true);
+  const [hideRawCountries, setHideRawCountries] = useState(false);
   const [perUserLoading, setPerUserLoading] = useState(false);
 
   const existingSurfshark = useMemo(() => {
@@ -491,9 +494,9 @@ export default function SurfsharkModal({
   };
 
   const handleSetupPerUser = async () => {
-    if (perUserMode === 'clone' && !baseInboundId) {
+    if ((perUserMode === 'single_port' || perUserMode === 'clone') && !baseInboundId) {
       messageApi.warning(
-        isFa ? 'یک Inbound پایه انتخاب کنید' : 'Select a base inbound to clone from',
+        isFa ? 'یک Inbound پایه انتخاب کنید' : 'Select a base inbound first',
       );
       return;
     }
@@ -522,6 +525,9 @@ export default function SurfsharkModal({
           outbounds: outboundsToPersist,
           createSubBalancer: true,
           balancerRemark,
+          appAwareObservatory: appAwareObs,
+          blockQuic,
+          hideCountriesInRawSub: hideRawCountries,
         },
         JSON_OPTS,
       );
@@ -1057,15 +1063,18 @@ export default function SurfsharkModal({
                   }
                 />
                 <Radio.Group value={perUserMode} onChange={(e) => setPerUserMode(e.target.value)}>
+                  <Radio.Button value="single_port">
+                    {isFa ? 'تک‌پورت هوشمند (vlessRoute — پیشنهادی)' : 'Single-Port vlessRoute (Recommended)'}
+                  </Radio.Button>
                   <Radio.Button value="clone">
-                    {isFa ? 'کلون خودکار از یک Inbound پایه' : 'Auto-clone Base Inbound'}
+                    {isFa ? 'کلون پورت مجزا' : 'Clone Ports'}
                   </Radio.Button>
                   <Radio.Button value="bind">
                     {isFa ? 'اتصال به Inboundهای موجود' : 'Bind Existing'}
                   </Radio.Button>
                 </Radio.Group>
 
-                {perUserMode === 'clone' && (
+                {(perUserMode === 'single_port' || perUserMode === 'clone') && (
                   <Select
                     style={{ width: '100%' }}
                     placeholder={isFa ? 'انتخاب Inbound پایه (مستقیم یا پشت nginx-pro)' : 'Select Base Inbound'}
@@ -1077,6 +1086,23 @@ export default function SurfsharkModal({
                     }))}
                   />
                 )}
+
+                <Space wrap>
+                  <Space>
+                    <Switch checked={appAwareObs} onChange={setAppAwareObs} />
+                    <Text>{isFa ? 'App-Aware Burst Observatory (Instagram + Google)' : 'App-Aware Burst Observatory'}</Text>
+                  </Space>
+                  <Space>
+                    <Switch checked={blockQuic} onChange={setBlockQuic} />
+                    <Text>{isFa ? 'رفع استاپ اینستاگرام (بلاک QUIC UDP:443)' : 'Anti-Stall Block QUIC (UDP:443)'}</Text>
+                  </Space>
+                  {perUserMode === 'single_port' && (
+                    <Space>
+                      <Switch checked={hideRawCountries} onChange={setHideRawCountries} />
+                      <Text>{isFa ? 'مخفی کردن تک‌کشورها در لینک Raw' : 'Hide Countries in Raw Sub'}</Text>
+                    </Space>
+                  )}
+                </Space>
 
                 <Select
                   mode="multiple"
