@@ -466,16 +466,20 @@ export default function SurfsharkModal({
     setPerUserLoading(true);
     try {
       const countries = selectedOutTags.map((tag) => {
-        const parts = tag.replace(/^surfshark-/i, '').split('-');
-        const cc = (parts[0] || '').toUpperCase();
-        return { outboundTag: tag, countryCode: cc, country: cc || tag };
+        const short = tag.replace(/^surfshark-/i, '').toUpperCase();
+        const cc = (short.split('-')[0] || short).toUpperCase();
+        return { outboundTag: tag, countryCode: cc, country: short || tag };
       });
+      const outboundsToPersist = existingSurfshark.filter(
+        (o) => typeof o.tag === 'string' && selectedOutTags.includes(o.tag),
+      );
       const res = await HttpUtil.post(
         '/panel/api/xray/surfshark/perUserSetup',
         {
           mode: perUserMode,
           baseInboundId: baseInboundId || 0,
           countries,
+          outbounds: outboundsToPersist,
           createSubBalancer: true,
           balancerRemark,
         },

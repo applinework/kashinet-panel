@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"net"
 	"net/http"
 	"regexp"
 	"slices"
@@ -150,6 +151,7 @@ type SurfsharkPerUserRequest struct {
 	Mode              string                   `json:"mode"` // clone | bind
 	BaseInboundID     int                      `json:"baseInboundId"`
 	Countries         []SurfsharkCountryTarget `json:"countries"`
+	Outbounds         []map[string]any         `json:"outbounds,omitempty"`
 	CreateSubBalancer bool                     `json:"createSubBalancer"`
 	BalancerRemark    string                   `json:"balancerRemark"`
 }
@@ -876,7 +878,13 @@ func (s *SurfsharkService) SetupPerUserSmartRouting(req SurfsharkPerUserRequest)
 			if outTag == "" {
 				continue
 			}
-			for usedPorts[nextPort] && nextPort < 65000 {
+			for nextPort < 65000 {
+				if !usedPorts[nextPort] {
+					if ln, lnErr := net.Listen("tcp", fmt.Sprintf(":%d", nextPort)); lnErr == nil {
+						_ = ln.Close()
+						break
+					}
+				}
 				nextPort++
 			}
 			usedPorts[nextPort] = true
@@ -902,6 +910,19 @@ func (s *SurfsharkService) SetupPerUserSmartRouting(req SurfsharkPerUserRequest)
 			if err := db.Create(&clone).Error; err != nil {
 				return nil, err
 			}
+			// Copy client_inbounds mappings so Xray loads all existing clients on the cloned inbound immediately.
+			var baseLinks []model.ClientInbound
+			if err := db.Where("inbound_id = ?", base.Id).Find(&baseLinks).Error; err == nil && len(baseLinks) > 0 {
+				clonedLinks := make([]model.ClientInbound, 0, len(baseLinks))
+				for _, link := range baseLinks {
+					clonedLinks = append(clonedLinks, model.ClientInbound{
+						ClientId:     link.ClientId,
+						InboundId:    clone.Id,
+						FlowOverride: link.FlowOverride,
+					})
+				}
+				_ = db.Create(&clonedLinks).Error
+			}
 			inboundIDs = append(inboundIDs, clone.Id)
 			inboundTags = append(inboundTags, clone.Tag)
 			routes = append(routes, map[string]any{
@@ -922,6 +943,39 @@ func (s *SurfsharkService) SetupPerUserSmartRouting(req SurfsharkPerUserRequest)
 	if err := json.Unmarshal([]byte(tpl), &cfg); err != nil {
 		return nil, fmt.Errorf("invalid xray template: %w", err)
 	}
+
+	// Upsert any unsaved Surfshark outbounds passed directly from the UI so
+	// routing rules never reference a missing outboundTag or lose unsaved state.
+	rawOutbounds, _ := cfg["outbounds"].([]any)
+	outIndexByTag := map[string]int{}
+	for i, ro := range rawOutbounds {
+		if m, ok := ro.(map[string]any); ok {
+			if t, _ := m["tag"].(string); t != "" {
+				outIndexByTag[t] = i
+			}
+		}
+	}
+	for _, newOb := range req.Outbounds {
+		t, _ := newOb["tag"].(string)
+		if t == "" {
+			continue
+		}
+		if idx, exists := outIndexByTag[t]; exists {
+			rawOutbounds[idx] = newOb
+		} else {
+			outIndexByTag[t] = len(rawOutbounds)
+			rawOutbounds = append(rawOutbounds, newOb)
+		}
+	}
+	cfg["outbounds"] = rawOutbounds
+
+	for _, r := range routes {
+		ot, _ := r["outboundTag"].(string)
+		if _, exists := outIndexByTag[ot]; !exists {
+			return nil, common.NewErrorf("outbound tag %q not found in Xray config; save outbounds first", ot)
+		}
+	}
+
 	routing, _ := cfg["routing"].(map[string]any)
 	if routing == nil {
 		routing = map[string]any{}
@@ -957,7 +1011,10 @@ func (s *SurfsharkService) SetupPerUserSmartRouting(req SurfsharkPerUserRequest)
 	if err := s.SaveXrayConfigTemplate(string(updatedTpl)); err != nil {
 		return nil, err
 	}
-	(&service.XrayService{}).SetToNeedRestart()
+	xraySvc := &service.XrayService{}
+	if err := xraySvc.RestartXray(true); err != nil {
+		xraySvc.SetToNeedRestart()
+	}
 
 	result := &SurfsharkPerUserResult{
 		InboundIDs:      inboundIDs,
