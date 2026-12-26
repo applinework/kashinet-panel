@@ -222,6 +222,7 @@ var defaultValueMap = map[string]string{
 	"warpUpdateInterval":          "0",
 	"nord":                        "",
 	"pia":                         "",
+	"surfshark":                   "",
 	"externalTrafficInformEnable": "false",
 	"externalTrafficInformURI":    "",
 
@@ -1418,6 +1419,14 @@ func (s *SettingService) GetPia() (string, error) {
 
 func (s *SettingService) SetPia(data string) error {
 	return s.setString("pia", data)
+}
+
+func (s *SettingService) GetSurfshark() (string, error) {
+	return s.getString("surfshark")
+}
+
+func (s *SettingService) SetSurfshark(data string) error {
+	return s.setString("surfshark", data)
 }
 
 func (s *SettingService) GetExternalTrafficInformEnable() (bool, error) {

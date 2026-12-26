@@ -29,6 +29,7 @@ type XraySettingController struct {
 	WarpService                 integration.WarpService
 	NordService                 integration.NordService
 	PiaService                  integration.PiaService
+	SurfsharkService            integration.SurfsharkService
 	OpenVPNService              service.OpenVPNOutboundService
 	OutboundSubscriptionService service.OutboundSubscriptionService
 	GeodataService              service.GeodataService
@@ -52,6 +53,7 @@ func (a *XraySettingController) initRouter(g *gin.RouterGroup) {
 	g.POST("/warp/:action", a.warp)
 	g.POST("/nord/:action", a.nord)
 	g.POST("/pia/:action", a.pia)
+	g.POST("/surfshark/:action", a.surfshark)
 	g.POST("/update", a.updateSetting)
 	g.POST("/resetOutboundsTraffic", a.resetOutboundsTraffic)
 	g.POST("/testOutbound", a.testOutbound)
@@ -372,6 +374,52 @@ func (a *XraySettingController) pia(c *gin.Context) {
 		return
 	}
 	jsonObj(c, resp, nil)
+}
+
+func (a *XraySettingController) surfshark(c *gin.Context) {
+	action := c.Param("action")
+	var resp any
+	var err error
+	switch action {
+	case "data":
+		resp, err = a.SurfsharkService.GetData()
+	case "del":
+		err = a.SurfsharkService.DeleteData()
+	case "setKey":
+		var payload struct {
+			Key            string `json:"key" form:"key"`
+			ConnectionMode string `json:"connectionMode" form:"connectionMode"`
+		}
+		_ = c.ShouldBind(&payload)
+		if payload.Key == "" {
+			payload.Key = c.PostForm("key")
+		}
+		if payload.ConnectionMode == "" {
+			payload.ConnectionMode = c.PostForm("connectionMode")
+		}
+		resp, err = a.SurfsharkService.ParseAndSaveCredentials(payload.Key, payload.ConnectionMode)
+	case "clusters":
+		force := c.PostForm("force") == "true" || c.Query("force") == "true"
+		resp, err = a.SurfsharkService.GetClusters(force)
+	case "benchmark":
+		var req integration.SurfsharkBenchmarkRequest
+		if bindErr := c.ShouldBindJSON(&req); bindErr != nil && c.Request.ContentLength > 0 {
+			err = bindErr
+			break
+		}
+		resp, err = a.SurfsharkService.RunBenchmark(req)
+	case "perUserSetup":
+		var req integration.SurfsharkPerUserRequest
+		if bindErr := c.ShouldBindJSON(&req); bindErr != nil {
+			err = bindErr
+			break
+		}
+		resp, err = a.SurfsharkService.SetupPerUserSmartRouting(req)
+	default:
+		jsonMsg(c, "unknown action", common.NewError("unknown action"))
+		return
+	}
+	jsonObj(c, resp, err)
 }
 
 // getOutboundsTraffic retrieves the traffic statistics for outbounds.

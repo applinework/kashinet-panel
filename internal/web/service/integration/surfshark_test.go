@@ -1,0 +1,73 @@
+package integration
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+
+	wgutil "github.com/mhsanaei/3x-ui/v3/internal/util/wireguard"
+)
+
+func TestParseSurfsharkInputRawKeyAndConf(t *testing.T) {
+	priv, pub, err := wgutil.GenerateWireguardKeypair()
+	if err != nil {
+		t.Fatalf("GenerateWireguardKeypair: %v", err)
+	}
+
+	creds, err := ParseSurfsharkInput(priv, "tunneled")
+	if err != nil {
+		t.Fatalf("raw key parse failed: %v", err)
+	}
+	if creds.PublicKey != pub {
+		t.Fatalf("public key mismatch: got %q want %q", creds.PublicKey, pub)
+	}
+	if creds.RecommendedMTU != surfsharkDefaultMTU {
+		t.Fatalf("expected tunneled MTU %d, got %d", surfsharkDefaultMTU, creds.RecommendedMTU)
+	}
+
+	conf := "[Interface]\nPrivateKey = " + priv + "\nAddress = 10.14.0.2/16\nDNS = 162.252.172.57, 149.154.159.92\nMTU = 1360\n[Peer]\nPublicKey = abc\nEndpoint = tr-ist.prod.surfshark.com:51820\n"
+	creds2, err := ParseSurfsharkInput(conf, "direct")
+	if err != nil {
+		t.Fatalf("conf parse failed: %v", err)
+	}
+	if creds2.Address != "10.14.0.2/16" {
+		t.Fatalf("unexpected address: %q", creds2.Address)
+	}
+	if creds2.RecommendedMTU != 1360 {
+		t.Fatalf("expected conf MTU 1360, got %d", creds2.RecommendedMTU)
+	}
+	if len(creds2.DNS) != 2 {
+		t.Fatalf("expected 2 DNS entries, got %v", creds2.DNS)
+	}
+}
+
+func TestSurfsharkGetClustersAndBuildOutbound(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode([]map[string]any{
+			{"id": "1", "country": "Germany", "countryCode": "DE", "location": "Frankfurt", "connectionName": "de-fra.prod.surfshark.com", "pubKey": "pubDE==", "load": 45},
+			{"id": "2", "country": "Turkey", "countryCode": "TR", "location": "Istanbul", "connectionName": "tr-ist.prod.surfshark.com", "pubKey": "pubTR==", "load": 15},
+		})
+	}))
+	defer srv.Close()
+
+	oldBase := surfsharkAPIBase
+	surfsharkAPIBase = srv.URL
+	defer func() { surfsharkAPIBase = oldBase }()
+
+	svc := &SurfsharkService{}
+	clusters, err := svc.GetClusters(true)
+	if err != nil {
+		t.Fatalf("GetClusters failed: %v", err)
+	}
+	if len(clusters) != 2 || clusters[0].CountryCode != "TR" {
+		t.Fatalf("expected TR sorted first by load, got %+v", clusters)
+	}
+
+	priv, _, _ := wgutil.GenerateWireguardKeypair()
+	creds, _ := ParseSurfsharkInput(priv, "tunneled")
+	ob := BuildWireGuardOutbound(creds, clusters[0], "", 1320, 25, true)
+	if ob["tag"] != "surfshark-tr-ist" || ob["protocol"] != "wireguard" {
+		t.Fatalf("unexpected outbound: %+v", ob)
+	}
+}

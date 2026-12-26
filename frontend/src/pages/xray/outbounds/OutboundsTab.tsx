@@ -101,6 +101,7 @@ interface OutboundsTabProps {
   onShowWarp: () => void;
   onShowNord: () => void;
   onShowPia: () => void;
+  onShowSurfshark?: () => void;
   onRefreshXrayData?: () => void;
 }
 
@@ -122,6 +123,7 @@ export default function OutboundsTab({
   onShowWarp,
   onShowNord,
   onShowPia,
+  onShowSurfshark,
   onRefreshXrayData,
 }: OutboundsTabProps) {
   const { t } = useTranslation();
@@ -584,6 +586,12 @@ export default function OutboundsTab({
                       icon: <ApiOutlined aria-hidden />,
                       label: t('pages.xray.pia.menu'),
                       onClick: onShowPia,
+                    },
+                    {
+                      key: 'surfshark',
+                      icon: <ApiOutlined aria-hidden />,
+                      label: 'Surfshark Pro',
+                      onClick: onShowSurfshark,
                     },
                     {
                       key: 'openvpn',

@@ -36,7 +36,7 @@ import {
   detectBalancerCycles,
 } from './balancers/balancer-loopback';
 import { DnsTab } from './dns';
-import { WarpModal, NordModal, PiaModal } from './overrides';
+import { WarpModal, NordModal, PiaModal, SurfsharkModal } from './overrides';
 import './XrayPage.css';
 
 const SECTION_SLUGS = ['basic', 'routing', 'outbound', 'balancer', 'dns', 'advanced'];
@@ -83,6 +83,7 @@ export default function XrayPage() {
   const [warpOpen, setWarpOpen] = useState(false);
   const [nordOpen, setNordOpen] = useState(false);
   const [piaOpen, setPiaOpen] = useState(false);
+  const [surfsharkOpen, setSurfsharkOpen] = useState(false);
   const [advSettings, setAdvSettings] = useState<AdvKey>('xraySetting');
   const location = useLocation();
   const navigate = useNavigate();
@@ -121,6 +122,54 @@ export default function XrayPage() {
     mutate((tt) => {
       if (!Array.isArray(tt.outbounds)) tt.outbounds = [];
       tt.outbounds.push(outbound as never);
+    });
+  }
+  function onAddMultipleWithBalancer(payload: {
+    outbounds: Record<string, unknown>[];
+    balancerTag?: string;
+    createBalancer: boolean;
+  }) {
+    mutate((tt) => {
+      if (!Array.isArray(tt.outbounds)) tt.outbounds = [];
+      const tags: string[] = [];
+      for (const ob of payload.outbounds) {
+        const tag = typeof ob.tag === 'string' ? ob.tag : '';
+        if (!tag) continue;
+        tags.push(tag);
+        const existingIdx = tt.outbounds.findIndex(
+          (row) => (row as { tag?: string })?.tag === tag,
+        );
+        if (existingIdx >= 0) {
+          tt.outbounds[existingIdx] = ob as never;
+        } else {
+          tt.outbounds.push(ob as never);
+        }
+      }
+      if (payload.createBalancer && tags.length > 1) {
+        const balTag = payload.balancerTag || 'surfshark-auto';
+        if (!tt.routing) tt.routing = { rules: [], balancers: [] };
+        if (!Array.isArray(tt.routing.balancers)) tt.routing.balancers = [];
+        const balancers = tt.routing.balancers as Array<Record<string, unknown>>;
+        const entry = {
+          tag: balTag,
+          selector: tags,
+          strategy: { type: 'leastPing' },
+        };
+        const bIdx = balancers.findIndex((b) => b.tag === balTag);
+        if (bIdx >= 0) {
+          balancers[bIdx] = entry;
+        } else {
+          balancers.push(entry);
+        }
+        const obs = (tt.observatory ?? {}) as Record<string, unknown>;
+        const prevSubjects = Array.isArray(obs.subjectSelector)
+          ? (obs.subjectSelector as string[])
+          : [];
+        obs.subjectSelector = Array.from(new Set([...prevSubjects, ...tags]));
+        if (!obs.probeUrl) obs.probeUrl = 'https://www.google.com/generate_204';
+        if (!obs.probeInterval) obs.probeInterval = '30s';
+        tt.observatory = obs as never;
+      }
     });
   }
   function onResetOutbound(payload: {
@@ -253,6 +302,7 @@ export default function XrayPage() {
             onShowWarp={() => setWarpOpen(true)}
             onShowNord={() => setNordOpen(true)}
             onShowPia={() => setPiaOpen(true)}
+            onShowSurfshark={() => setSurfsharkOpen(true)}
             onRefreshXrayData={fetchAll}
           />
         );
@@ -401,6 +451,15 @@ export default function XrayPage() {
           onClose={() => setPiaOpen(false)}
           onAddOutbound={onAddOutbound}
           onResetOutbound={onResetOutbound}
+        />
+        <SurfsharkModal
+          open={surfsharkOpen}
+          templateSettings={templateSettings}
+          onClose={() => setSurfsharkOpen(false)}
+          onAddOutbound={onAddOutbound}
+          onAddMultipleWithBalancer={onAddMultipleWithBalancer}
+          onRemoveOutbound={onRemoveOutboundByTag}
+          onRefreshXrayData={fetchAll}
         />
       </Layout>
     </ConfigProvider>

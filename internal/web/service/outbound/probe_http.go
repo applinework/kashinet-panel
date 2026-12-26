@@ -808,3 +808,116 @@ func createTestConfigPath() (string, error) {
 	}
 	return path, nil
 }
+
+// WithOutboundsBatchClients spins up a single temporary xray instance exposing
+// one loopback SOCKS5 inbound per provided outbound, invokes fn with a map of
+// outbound tag -> *http.Client (and cleanup handled automatically), and shares
+// httpTestSemaphore so probe instances never contend on low-RAM VPSes.
+func WithOutboundsBatchClients(outbounds []map[string]any, allOutbounds []any, panelDNS json_util.RawMessage, timeout time.Duration, fn func(clients map[string]*http.Client) error) error {
+	if len(outbounds) == 0 {
+		return errors.New("no outbounds provided")
+	}
+	if timeout <= 0 {
+		timeout = httpProbeTimeout
+	}
+	items := make([]*httpBatchItem, 0, len(outbounds))
+	seen := make(map[string]bool, len(outbounds))
+	for i, ob := range outbounds {
+		if ob == nil {
+			continue
+		}
+		tag, _ := ob["tag"].(string)
+		if tag == "" || seen[tag] {
+			continue
+		}
+		seen[tag] = true
+		items = append(items, &httpBatchItem{
+			index:    i,
+			tag:      tag,
+			outbound: ob,
+			result:   &TestOutboundResult{Tag: tag, Mode: "http"},
+		})
+	}
+	if len(items) == 0 {
+		return errors.New("no valid tagged outbounds provided")
+	}
+	if !httpTestSemaphore.TryLock() {
+		return errors.New("another outbound probe is already running, please wait")
+	}
+	defer httpTestSemaphore.Unlock()
+
+	ports, release, err := reserveLoopbackPorts(len(items))
+	if err != nil {
+		return fmt.Errorf("failed to reserve probe ports: %w", err)
+	}
+	defer release()
+
+	cfg := buildBatchTestConfig(items, allOutbounds, ports)
+	cfg.DNSConfig = probeDNS(panelDNS)
+
+	configPath, err := createTestConfigPath()
+	if err != nil {
+		return fmt.Errorf("failed to create probe config path: %w", err)
+	}
+	defer os.Remove(configPath)
+
+	proc := newBatchProcess(cfg, configPath)
+	defer func() {
+		if proc.IsRunning() {
+			_ = proc.Stop()
+		}
+	}()
+
+	release()
+	if err := proc.Start(); err != nil {
+		return fmt.Errorf("failed to start temporary xray probe: %w", err)
+	}
+	if err := waitForPortsReady(proc, ports, batchPortsReadyTimeout); err != nil {
+		return err
+	}
+
+	clients := make(map[string]*http.Client, len(items))
+	transports := make([]*http.Transport, 0, len(items))
+	for i, it := range items {
+		proxyURL := &url.URL{Scheme: "socks5", Host: net.JoinHostPort("127.0.0.1", strconv.Itoa(ports[i]))}
+		tr := &http.Transport{
+			Proxy:               http.ProxyURL(proxyURL),
+			MaxIdleConns:        2,
+			MaxIdleConnsPerHost: 2,
+			IdleConnTimeout:     timeout,
+		}
+		transports = append(transports, tr)
+		clients[it.tag] = &http.Client{
+			Transport: tr,
+			Timeout:   timeout,
+			CheckRedirect: func(*http.Request, []*http.Request) error {
+				return http.ErrUseLastResponse
+			},
+		}
+	}
+	defer func() {
+		for _, tr := range transports {
+			tr.CloseIdleConnections()
+		}
+	}()
+	return fn(clients)
+}
+
+// WithOutboundHTTPClient runs fn using an *http.Client routed through a single
+// outbound inside a temporary xray instance.
+func WithOutboundHTTPClient(outboundMap map[string]any, allOutbounds []any, panelDNS json_util.RawMessage, timeout time.Duration, fn func(client *http.Client) error) error {
+	if outboundMap == nil {
+		return errors.New("outbound is nil")
+	}
+	tag, _ := outboundMap["tag"].(string)
+	if tag == "" {
+		return errors.New("outbound tag is required")
+	}
+	return WithOutboundsBatchClients([]map[string]any{outboundMap}, allOutbounds, panelDNS, timeout, func(clients map[string]*http.Client) error {
+		cl, ok := clients[tag]
+		if !ok || cl == nil {
+			return errors.New("failed to initialize outbound probe client")
+		}
+		return fn(cl)
+	})
+}

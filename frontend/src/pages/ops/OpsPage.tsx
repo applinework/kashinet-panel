@@ -97,6 +97,8 @@ type InspectResult = {
   countryCode: string;
   isp: string;
   pingMs: number;
+  downloadMbps?: number;
+  mtu?: number;
   services: ServiceProbe[];
   error?: string;
 };
@@ -742,6 +744,12 @@ export default function OpsPage() {
                         <Col xs={24} sm={6}><Text type="secondary">{isFa ? 'کشور:' : 'Country:'}</Text> <strong>{inspectResult.country} {inspectResult.countryCode ? `(${inspectResult.countryCode})` : ''}</strong></Col>
                         <Col xs={24} sm={6}><Text type="secondary">ISP:</Text> <strong>{inspectResult.isp || '-'}</strong></Col>
                         <Col xs={24} sm={6}><Text type="secondary">{isFa ? 'پینگ:' : 'Ping:'}</Text> <strong>{inspectResult.pingMs} ms</strong></Col>
+                        {(inspectResult.downloadMbps || 0) > 0 && (
+                          <Col xs={24} sm={6}><Text type="secondary">{isFa ? 'سرعت:' : 'Speed:'}</Text> <strong>{inspectResult.downloadMbps} Mbps</strong></Col>
+                        )}
+                        {(inspectResult.mtu || 0) > 0 && (
+                          <Col xs={24} sm={6}><Text type="secondary">MTU:</Text> <strong>{inspectResult.mtu}</strong></Col>
+                        )}
                       </Row>
                       {inspectResult.error && <Alert type="warning" showIcon message={inspectResult.error} style={{ marginTop: 12 }} />}
                       <Divider style={{ margin: '12px 0' }} />

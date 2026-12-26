@@ -1,0 +1,999 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useTranslation } from 'react-i18next';
+import {
+  Alert,
+  Button,
+  Card,
+  Col,
+  Divider,
+  Input,
+  InputNumber,
+  Modal,
+  Radio,
+  Row,
+  Select,
+  Space,
+  Statistic,
+  Switch,
+  Table,
+  Tabs,
+  Tag,
+  Typography,
+  message,
+} from 'antd';
+import {
+  CheckCircleOutlined,
+  DeleteOutlined,
+  GlobalOutlined,
+  PlusOutlined,
+  RadarChartOutlined,
+  ReloadOutlined,
+  SaveOutlined,
+  ThunderboltOutlined,
+  UploadOutlined,
+} from '@ant-design/icons';
+
+import { HttpUtil } from '@/utils';
+import { countryFlag } from '../outbounds/outbounds-tab-helpers';
+import './SurfsharkModal.css';
+
+const { Text } = Typography;
+const JSON_OPTS = { headers: { 'Content-Type': 'application/json' } };
+
+interface SurfsharkModalProps {
+  open: boolean;
+  templateSettings: { outbounds?: SurfsharkOutboundRow[] } | null;
+  onClose: () => void;
+  onAddOutbound: (outbound: Record<string, unknown>) => void;
+  onAddMultipleWithBalancer?: (payload: {
+    outbounds: Record<string, unknown>[];
+    balancerTag?: string;
+    createBalancer: boolean;
+  }) => void;
+  onRemoveOutbound?: (tag: string) => void;
+  onRefreshXrayData?: () => void;
+}
+
+interface SurfsharkOutboundRow {
+  tag?: string;
+  protocol?: string;
+  settings?: {
+    mtu?: number;
+    noKernelTun?: boolean;
+    peers?: { endpoint?: string; publicKey?: string }[];
+  };
+}
+
+interface SurfsharkData {
+  privateKey?: string;
+  publicKey?: string;
+  address?: string;
+  dns?: string[];
+  connectionMode?: 'tunneled' | 'direct' | 'hybrid';
+  recommendedMtu?: number;
+  kernelTunSupported?: boolean;
+  hasKey?: boolean;
+}
+
+interface SurfsharkCluster {
+  id: string;
+  country: string;
+  countryCode: string;
+  region: string;
+  location: string;
+  connectionName: string;
+  endpoint: string;
+  pubKey: string;
+  load: number;
+  tags?: string[];
+}
+
+interface ServerBenchResult {
+  connectionName: string;
+  country: string;
+  countryCode: string;
+  location: string;
+  pubKey: string;
+  load: number;
+  mtu: number;
+  success: boolean;
+  pingMs: number;
+  jitterMs: number;
+  packet4kMs: number;
+  packet64kMs: number;
+  fragmentationOk: boolean;
+  downloadMbps: number;
+  score: number;
+  error?: string;
+}
+
+interface MTUBenchResult {
+  mtu: number;
+  success: boolean;
+  pingMs: number;
+  packet64kMs: number;
+  fragmentationOk: boolean;
+  downloadMbps: number;
+  score: number;
+  recommended: boolean;
+  error?: string;
+}
+
+interface BenchmarkResponse {
+  bestServer?: ServerBenchResult;
+  recommendedMtu: number;
+  connectionMode: string;
+  kernelTunReady: boolean;
+  serverResults: ServerBenchResult[];
+  mtuResults: MTUBenchResult[];
+}
+
+interface InboundOption {
+  id: number;
+  tag: string;
+  remark?: string;
+  protocol?: string;
+  port?: number;
+}
+
+function sanitizeTag(connectionName: string): string {
+  const prefix = connectionName.toLowerCase().split('.')[0] || 'wg';
+  return `surfshark-${prefix}`.replace(/[^a-z0-9-]+/g, '-').replace(/^-+|-+$/g, '');
+}
+
+function loadColor(load: number): string {
+  if (load < 35) return 'green';
+  if (load < 70) return 'orange';
+  return 'red';
+}
+
+function defaultMtuForMode(mode: 'tunneled' | 'direct' | 'hybrid'): number {
+  if (mode === 'direct') return 1400;
+  if (mode === 'hybrid') return 1340;
+  return 1320;
+}
+
+export default function SurfsharkModal({
+  open,
+  templateSettings,
+  onClose,
+  onAddOutbound,
+  onAddMultipleWithBalancer,
+  onRemoveOutbound,
+  onRefreshXrayData,
+}: SurfsharkModalProps) {
+  const { i18n } = useTranslation();
+  const isFa = (i18n.resolvedLanguage || i18n.language || '').startsWith('fa');
+  const [messageApi, messageContextHolder] = message.useMessage();
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const [activeTab, setActiveTab] = useState('account');
+  const [loading, setLoading] = useState(false);
+  const [data, setData] = useState<SurfsharkData | null>(null);
+  const [keyInput, setKeyInput] = useState('');
+  const [mode, setMode] = useState<'tunneled' | 'direct' | 'hybrid'>('tunneled');
+  const [mtu, setMtu] = useState<number>(1320);
+  const [keepAlive, setKeepAlive] = useState<number>(25);
+  const [useKernelTun, setUseKernelTun] = useState<boolean>(true);
+
+  const [clusters, setClusters] = useState<SurfsharkCluster[]>([]);
+  const [clustersLoading, setClustersLoading] = useState(false);
+  const [search, setSearch] = useState('');
+  const [selectedNames, setSelectedNames] = useState<string[]>([]);
+
+  const [benchCountries, setBenchCountries] = useState<string[]>(['TR', 'BG', 'DE', 'NL']);
+  const [benchLoading, setBenchLoading] = useState(false);
+  const [benchResult, setBenchResult] = useState<BenchmarkResponse | null>(null);
+
+  const [inbounds, setInbounds] = useState<InboundOption[]>([]);
+  const [perUserMode, setPerUserMode] = useState<'clone' | 'bind'>('clone');
+  const [baseInboundId, setBaseInboundId] = useState<number | undefined>(undefined);
+  const [selectedOutTags, setSelectedOutTags] = useState<string[]>([]);
+  const [balancerRemark, setBalancerRemark] = useState('Smart Auto-Best (Surfshark)');
+  const [perUserLoading, setPerUserLoading] = useState(false);
+
+  const existingSurfshark = useMemo(() => {
+    return (templateSettings?.outbounds ?? []).filter(
+      (o) =>
+        o.protocol === 'wireguard' &&
+        ((o.tag ?? '').toLowerCase().includes('surfshark') ||
+          o.settings?.peers?.some((p) => (p.endpoint ?? '').includes('surfshark.com'))),
+    );
+  }, [templateSettings?.outbounds]);
+
+  const loadAccount = useCallback(async () => {
+    const res = await HttpUtil.post('/panel/api/xray/surfshark/data', {});
+    if (res?.success && res.obj) {
+      const d = res.obj as SurfsharkData;
+      setData(d);
+      const nextMode = d.connectionMode || 'tunneled';
+      setMode(nextMode);
+      setMtu(d.recommendedMtu || defaultMtuForMode(nextMode));
+      if (d.kernelTunSupported === false) {
+        setUseKernelTun(false);
+      }
+    }
+  }, []);
+
+  const loadClusters = useCallback(
+    async (force = false) => {
+      setClustersLoading(true);
+      try {
+        const res = await HttpUtil.post(
+          `/panel/api/xray/surfshark/clusters${force ? '?force=true' : ''}`,
+          {},
+        );
+        if (res?.success && Array.isArray(res.obj)) {
+          setClusters(res.obj as SurfsharkCluster[]);
+        } else if (res?.msg) {
+          messageApi.error(res.msg);
+        }
+      } finally {
+        setClustersLoading(false);
+      }
+    },
+    [messageApi],
+  );
+
+  const loadInbounds = useCallback(async () => {
+    const res = await HttpUtil.get('/panel/api/inbounds/options');
+    if (res?.success && Array.isArray(res.obj)) {
+      setInbounds(res.obj as InboundOption[]);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!open) return;
+    void loadAccount();
+    void loadClusters(false);
+    void loadInbounds();
+  }, [open, loadAccount, loadClusters, loadInbounds]);
+
+  const handleSaveKey = async () => {
+    if (!keyInput.trim() && !data?.hasKey) {
+      messageApi.warning(
+        isFa ? 'لطفاً PrivateKey یا فایل .conf را وارد کنید' : 'Enter PrivateKey or .conf content',
+      );
+      return;
+    }
+    setLoading(true);
+    try {
+      const payload = {
+        key: keyInput.trim() || data?.privateKey || '',
+        connectionMode: mode,
+      };
+      const res = await HttpUtil.post('/panel/api/xray/surfshark/setKey', payload, JSON_OPTS);
+      if (res?.success && res.obj) {
+        const saved = res.obj as SurfsharkData;
+        setData(saved);
+        setMtu(saved.recommendedMtu || defaultMtuForMode(mode));
+        setKeyInput('');
+        messageApi.success(
+          isFa ? 'اطلاعات سورف‌شارک ذخیره شد' : 'Surfshark credentials saved successfully',
+        );
+      } else {
+        messageApi.error(res?.msg || 'Failed to save key');
+      }
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleDeleteKey = async () => {
+    setLoading(true);
+    try {
+      const res = await HttpUtil.post('/panel/api/xray/surfshark/del', {});
+      if (res?.success) {
+        setData(null);
+        messageApi.success(isFa ? 'کلید حذف شد' : 'Surfshark key cleared');
+      }
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleConfUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      const text = typeof reader.result === 'string' ? reader.result : '';
+      if (text) {
+        setKeyInput(text);
+        messageApi.info(isFa ? 'فایل .conf خوانده شد؛ ذخیره را بزنید' : '.conf loaded — click Save');
+      }
+    };
+    reader.readAsText(file);
+    e.target.value = '';
+  };
+
+  const buildOutbound = (cluster: SurfsharkCluster, mtuOverride?: number) => ({
+    tag: sanitizeTag(cluster.connectionName),
+    protocol: 'wireguard',
+    settings: {
+      secretKey: data?.privateKey || '',
+      address: [data?.address || '10.14.0.2/32'],
+      mtu: mtuOverride ?? mtu,
+      noKernelTun: !(useKernelTun && data?.kernelTunSupported !== false),
+      peers: [
+        {
+          endpoint: `${cluster.connectionName}:51820`,
+          publicKey: cluster.pubKey,
+          allowedIPs: ['0.0.0.0/0'],
+          keepAlive,
+        },
+      ],
+    },
+  });
+
+  const handleAddSelected = (createBalancer: boolean) => {
+    if (!data?.hasKey || !data.privateKey) {
+      messageApi.warning(
+        isFa ? 'ابتدا در تب اول کلید سورف‌شارک را ذخیره کنید' : 'Save your Surfshark key first',
+      );
+      setActiveTab('account');
+      return;
+    }
+    const chosen = clusters.filter((c) => selectedNames.includes(c.connectionName));
+    if (chosen.length === 0) {
+      messageApi.warning(isFa ? 'حداقل یک سرور انتخاب کنید' : 'Select at least one server');
+      return;
+    }
+    const obs = chosen.map((c) => buildOutbound(c));
+    if (onAddMultipleWithBalancer) {
+      onAddMultipleWithBalancer({
+        outbounds: obs,
+        balancerTag: 'surfshark-auto',
+        createBalancer: createBalancer && obs.length > 1,
+      });
+    } else {
+      obs.forEach((ob) => onAddOutbound(ob));
+    }
+    messageApi.success(
+      createBalancer && obs.length > 1
+        ? isFa
+          ? `${obs.length} سرور + بالانسر خودکار (leastPing) اضافه شد`
+          : `Added ${obs.length} servers + leastPing balancer`
+        : isFa
+          ? `${obs.length} اوت‌باند اضافه شد`
+          : `Added ${obs.length} outbounds`,
+    );
+    setSelectedNames([]);
+  };
+
+  const handleRunBenchmark = async () => {
+    if (!data?.hasKey) {
+      messageApi.warning(
+        isFa ? 'ابتدا در تب اول کلید سورف‌شارک را ذخیره کنید' : 'Save your Surfshark key first',
+      );
+      setActiveTab('account');
+      return;
+    }
+    setBenchLoading(true);
+    try {
+      const res = await HttpUtil.post(
+        '/panel/api/xray/surfshark/benchmark',
+        {
+          countryCodes: benchCountries,
+          maxServers: 6,
+          connectionMode: mode,
+        },
+        JSON_OPTS,
+      );
+      if (res?.success && res.obj) {
+        const br = res.obj as BenchmarkResponse;
+        setBenchResult(br);
+        if (br.recommendedMtu >= 1200) {
+          setMtu(br.recommendedMtu);
+        }
+        messageApi.success(
+          isFa
+            ? `بنچمارک کامل شد — بهترین MTU: ${br.recommendedMtu}`
+            : `Benchmark complete — Best MTU: ${br.recommendedMtu}`,
+        );
+      } else {
+        messageApi.error(res?.msg || 'Benchmark failed');
+      }
+    } finally {
+      setBenchLoading(false);
+    }
+  };
+
+  const handleApplyTop3FromBench = () => {
+    if (!benchResult || !data?.privateKey) return;
+    const top = benchResult.serverResults.filter((s) => s.success).slice(0, 3);
+    if (top.length === 0) return;
+    const obs = top.map((s) => ({
+      tag: sanitizeTag(s.connectionName),
+      protocol: 'wireguard',
+      settings: {
+        secretKey: data.privateKey || '',
+        address: [data.address || '10.14.0.2/32'],
+        mtu: benchResult.recommendedMtu || mtu,
+        noKernelTun: !(useKernelTun && data.kernelTunSupported !== false),
+        peers: [
+          {
+            endpoint: `${s.connectionName}:51820`,
+            publicKey: s.pubKey,
+            allowedIPs: ['0.0.0.0/0'],
+            keepAlive,
+          },
+        ],
+      },
+    }));
+    if (onAddMultipleWithBalancer) {
+      onAddMultipleWithBalancer({
+        outbounds: obs,
+        balancerTag: 'surfshark-auto',
+        createBalancer: obs.length > 1,
+      });
+    } else {
+      obs.forEach((ob) => onAddOutbound(ob));
+    }
+    messageApi.success(
+      isFa
+        ? `${obs.length} سرور برتر با MTU ${benchResult.recommendedMtu} و بالانسر خودکار اضافه شدند`
+        : `Applied top ${obs.length} servers with MTU ${benchResult.recommendedMtu}`,
+    );
+  };
+
+  const handleSetupPerUser = async () => {
+    if (perUserMode === 'clone' && !baseInboundId) {
+      messageApi.warning(
+        isFa ? 'یک Inbound پایه انتخاب کنید' : 'Select a base inbound to clone from',
+      );
+      return;
+    }
+    if (selectedOutTags.length === 0) {
+      messageApi.warning(
+        isFa ? 'حداقل یک اوت‌باند کشور انتخاب کنید' : 'Select at least one country outbound',
+      );
+      return;
+    }
+    setPerUserLoading(true);
+    try {
+      const countries = selectedOutTags.map((tag) => {
+        const parts = tag.replace(/^surfshark-/i, '').split('-');
+        const cc = (parts[0] || '').toUpperCase();
+        return { outboundTag: tag, countryCode: cc, country: cc || tag };
+      });
+      const res = await HttpUtil.post(
+        '/panel/api/xray/surfshark/perUserSetup',
+        {
+          mode: perUserMode,
+          baseInboundId: baseInboundId || 0,
+          countries,
+          createSubBalancer: true,
+          balancerRemark,
+        },
+        JSON_OPTS,
+      );
+      if (res?.success) {
+        messageApi.success(
+          isFa
+            ? 'مسیریابی هوشمند به تفکیک کاربر + SubBalancer ساخته شد'
+            : 'Per-user smart routing and leastPing SubBalancer created',
+        );
+        onRefreshXrayData?.();
+      } else {
+        messageApi.error(res?.msg || 'Setup failed');
+      }
+    } finally {
+      setPerUserLoading(false);
+    }
+  };
+
+  const filteredClusters = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    if (!q) return clusters;
+    return clusters.filter(
+      (c) =>
+        c.country.toLowerCase().includes(q) ||
+        c.countryCode.toLowerCase().includes(q) ||
+        c.location.toLowerCase().includes(q) ||
+        c.connectionName.toLowerCase().includes(q),
+    );
+  }, [clusters, search]);
+
+  const countryOptions = useMemo(() => {
+    const seen = new Map<string, string>();
+    for (const c of clusters) {
+      if (!seen.has(c.countryCode)) {
+        seen.set(c.countryCode, c.country);
+      }
+    }
+    return [...seen.entries()].map(([code, name]) => ({
+      value: code,
+      label: `${countryFlag(code)} ${name} (${code})`,
+    }));
+  }, [clusters]);
+
+  return (
+    <Modal
+      open={open}
+      onCancel={onClose}
+      footer={null}
+      width={920}
+      className="surfshark-modal"
+      title={
+        <Space>
+          <GlobalOutlined />
+          <span>{isFa ? 'سورف‌شارک پرو — اوت‌باند پرسرعت، بنچمارک پکت و مسیریابی هوشمند' : 'Surfshark Pro — High-Speed WireGuard & Packet Benchmark'}</span>
+        </Space>
+      }
+    >
+      {messageContextHolder}
+      <div className="surfshark-status-bar">
+        <Space wrap>
+          <Tag color={data?.hasKey ? 'green' : 'default'}>
+            {data?.hasKey
+              ? isFa
+                ? 'کلید فعال'
+                : 'Key Active'
+              : isFa
+                ? 'کلید ثبت نشده'
+                : 'No Key'}
+          </Tag>
+          <Tag color={data?.kernelTunSupported !== false ? 'blue' : 'orange'}>
+            {data?.kernelTunSupported !== false
+              ? isFa
+                ? 'شتاب‌دهنده Kernel TUN آماده'
+                : 'Kernel TUN Ready'
+              : isFa
+                ? 'حالت Userspace'
+                : 'Userspace Fallback'}
+          </Tag>
+          <Tag color="purple">MTU: {mtu}</Tag>
+          <Tag color="cyan">
+            {mode === 'tunneled'
+              ? isFa
+                ? 'تانل ایران (nginx-pro)'
+                : 'Iran Tunneled'
+              : mode === 'direct'
+                ? isFa
+                  ? 'مستقیم خارج'
+                  : 'Direct Foreign'
+                : isFa
+                  ? 'ترکیبی (هیبرید)'
+                  : 'Hybrid'}
+          </Tag>
+        </Space>
+        <Text type="secondary">
+          {isFa ? `تعداد کلاسترهای زنده: ${clusters.length}` : `Live clusters: ${clusters.length}`}
+        </Text>
+      </div>
+
+      <Tabs
+        activeKey={activeTab}
+        onChange={setActiveTab}
+        items={[
+          {
+            key: 'account',
+            label: isFa ? '۱. کلید و پروفایل شبکه' : '1. Account & Mode',
+            children: (
+              <Space direction="vertical" style={{ width: '100%' }} size="middle">
+                <Alert
+                  type="info"
+                  showIcon
+                  message={
+                    isFa
+                      ? 'کلید خصوصی WireGuard سورف‌شارک یا فایل .conf را وارد کنید. این کلید برای تمام ۱۴۲ سرور دنیا کار می‌کند.'
+                      : 'Paste your Surfshark WireGuard PrivateKey or upload a .conf file. One key works across all 142 live clusters.'
+                  }
+                />
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  accept=".conf,.txt"
+                  style={{ display: 'none' }}
+                  onChange={handleConfUpload}
+                />
+                <Input.TextArea
+                  rows={4}
+                  value={keyInput}
+                  onChange={(e) => setKeyInput(e.target.value)}
+                  placeholder={
+                    data?.hasKey
+                      ? isFa
+                        ? 'کلید قبلی ذخیره شده است. برای تغییر، کلید یا .conf جدید وارد کنید...'
+                        : 'Key already saved. Paste a new PrivateKey or .conf to replace...'
+                      : 'PrivateKey=...  (or full [Interface] .conf)'
+                  }
+                />
+                <Space wrap>
+                  <Button icon={<UploadOutlined />} onClick={() => fileInputRef.current?.click()}>
+                    {isFa ? 'آپلود فایل .conf' : 'Upload .conf'}
+                  </Button>
+                  <Button
+                    type="primary"
+                    icon={<SaveOutlined />}
+                    loading={loading}
+                    onClick={() => void handleSaveKey()}
+                  >
+                    {isFa ? 'ذخیره کلید و پروفایل' : 'Save Key & Profile'}
+                  </Button>
+                  {data?.hasKey && (
+                    <Button danger icon={<DeleteOutlined />} onClick={() => void handleDeleteKey()}>
+                      {isFa ? 'حذف کلید' : 'Clear Key'}
+                    </Button>
+                  )}
+                </Space>
+
+                <Divider style={{ margin: '8px 0' }} />
+
+                <div>
+                  <Text strong style={{ display: 'block', marginBottom: 6 }}>
+                    {isFa ? 'حالت اتصال سرور:' : 'Server Network Profile:'}
+                  </Text>
+                  <Radio.Group
+                    value={mode}
+                    onChange={(e) => {
+                      const next = e.target.value as 'tunneled' | 'direct' | 'hybrid';
+                      setMode(next);
+                      setMtu(defaultMtuForMode(next));
+                    }}
+                  >
+                    <Radio.Button value="tunneled">
+                      {isFa ? 'تانل ایران / nginx-pro (MTU 1320)' : 'Iran Tunneled (MTU 1320)'}
+                    </Radio.Button>
+                    <Radio.Button value="hybrid">
+                      {isFa ? 'ترکیبی مستقیم + تانل (MTU 1340)' : 'Hybrid (MTU 1340)'}
+                    </Radio.Button>
+                    <Radio.Button value="direct">
+                      {isFa ? 'مستقیم خارج بدون تانل (MTU 1400)' : 'Direct Foreign (MTU 1400)'}
+                    </Radio.Button>
+                  </Radio.Group>
+                </div>
+
+                <Row gutter={16}>
+                  <Col xs={24} sm={8}>
+                    <Text type="secondary">MTU:</Text>{' '}
+                    <InputNumber min={1200} max={1500} value={mtu} onChange={(v) => setMtu(v || 1320)} />
+                  </Col>
+                  <Col xs={24} sm={8}>
+                    <Text type="secondary">KeepAlive (s):</Text>{' '}
+                    <InputNumber
+                      min={0}
+                      max={120}
+                      value={keepAlive}
+                      onChange={(v) => setKeepAlive(v ?? 25)}
+                    />
+                  </Col>
+                  <Col xs={24} sm={8}>
+                    <Space>
+                      <Text type="secondary">{isFa ? 'Kernel TUN:' : 'Kernel TUN:'}</Text>
+                      <Switch
+                        checked={useKernelTun}
+                        disabled={data?.kernelTunSupported === false}
+                        onChange={setUseKernelTun}
+                      />
+                    </Space>
+                  </Col>
+                </Row>
+              </Space>
+            ),
+          },
+          {
+            key: 'servers',
+            label: isFa ? '۲. کشورها و ساخت بالانسر' : '2. Servers & Balancer',
+            children: (
+              <>
+                <div className="surfshark-section-actions">
+                  <Space wrap>
+                    <Input.Search
+                      allowClear
+                      placeholder={isFa ? 'جستجو کشور، شهر یا هاست...' : 'Search country, city...'}
+                      value={search}
+                      onChange={(e) => setSearch(e.target.value)}
+                      style={{ width: 240 }}
+                    />
+                    <Button
+                      icon={<ReloadOutlined />}
+                      loading={clustersLoading}
+                      onClick={() => void loadClusters(true)}
+                    >
+                      {isFa ? 'بروزرسانی لیست' : 'Refresh'}
+                    </Button>
+                  </Space>
+                  <Space wrap>
+                    <Button
+                      icon={<PlusOutlined />}
+                      disabled={selectedNames.length === 0}
+                      onClick={() => handleAddSelected(false)}
+                    >
+                      {isFa
+                        ? `افزودن ${selectedNames.length} کشور مجزا`
+                        : `Add ${selectedNames.length} Selected`}
+                    </Button>
+                    <Button
+                      type="primary"
+                      icon={<ThunderboltOutlined />}
+                      disabled={selectedNames.length < 2}
+                      onClick={() => handleAddSelected(true)}
+                    >
+                      {isFa ? 'افزودن + بالانسر خودکار' : 'Add + Auto Balancer'}
+                    </Button>
+                  </Space>
+                </div>
+
+                <Table<SurfsharkCluster>
+                  size="small"
+                  rowKey="connectionName"
+                  loading={clustersLoading}
+                  dataSource={filteredClusters}
+                  pagination={{ pageSize: 8, showSizeChanger: false }}
+                  rowSelection={{
+                    selectedRowKeys: selectedNames,
+                    onChange: (keys) => setSelectedNames(keys as string[]),
+                  }}
+                  columns={[
+                    {
+                      title: isFa ? 'کشور' : 'Country',
+                      dataIndex: 'country',
+                      render: (_: string, row: SurfsharkCluster) => (
+                        <span>
+                          {countryFlag(row.countryCode)} <strong>{row.country}</strong> ({row.countryCode})
+                        </span>
+                      ),
+                    },
+                    { title: isFa ? 'شهر' : 'City', dataIndex: 'location' },
+                    { title: isFa ? 'هاست' : 'Host', dataIndex: 'connectionName' },
+                    {
+                      title: isFa ? 'شلوغی' : 'Load',
+                      dataIndex: 'load',
+                      sorter: (a, b) => a.load - b.load,
+                      render: (load: number) => <Tag color={loadColor(load)}>{load}%</Tag>,
+                    },
+                  ]}
+                />
+
+                {existingSurfshark.length > 0 && (
+                  <Card
+                    size="small"
+                    style={{ marginTop: 12 }}
+                    title={isFa ? 'اوت‌باندهای فعلی سورف‌شارک' : 'Active Surfshark Outbounds'}
+                  >
+                    <Space wrap>
+                      {existingSurfshark.map((ob) => (
+                        <Tag
+                          key={ob.tag}
+                          closable={Boolean(onRemoveOutbound && ob.tag)}
+                          onClose={() => ob.tag && onRemoveOutbound?.(ob.tag)}
+                        >
+                          {ob.tag} {ob.settings?.mtu ? `(MTU ${ob.settings.mtu})` : ''}
+                        </Tag>
+                      ))}
+                    </Space>
+                  </Card>
+                )}
+              </>
+            ),
+          },
+          {
+            key: 'benchmark',
+            label: isFa ? '۳. بنچمارک پکت و MTU' : '3. Packet & MTU Lab',
+            children: (
+              <Space direction="vertical" style={{ width: '100%' }} size="middle">
+                <div className="surfshark-section-actions">
+                  <Select
+                    mode="multiple"
+                    allowClear
+                    style={{ minWidth: 280, maxWidth: 520 }}
+                    placeholder={isFa ? 'انتخاب کشورها برای تست (اختیاری)' : 'Countries to benchmark (optional)'}
+                    value={benchCountries}
+                    options={countryOptions}
+                    onChange={setBenchCountries}
+                  />
+                  <Space>
+                    <Button
+                      type="primary"
+                      icon={<RadarChartOutlined />}
+                      loading={benchLoading}
+                      onClick={() => void handleRunBenchmark()}
+                    >
+                      {isFa ? 'شروع تست جامع سرعت و سایز پکت' : 'Run Full Packet & MTU Benchmark'}
+                    </Button>
+                    {benchResult?.serverResults?.some((s) => s.success) && (
+                      <Button icon={<CheckCircleOutlined />} onClick={handleApplyTop3FromBench}>
+                        {isFa ? 'اعمال ۳ سرور برتر + بالانسر' : 'Apply Top 3 + Balancer'}
+                      </Button>
+                    )}
+                  </Space>
+                </div>
+
+                {benchResult && (
+                  <>
+                    <Row gutter={12} className="surfshark-summary-grid">
+                      <Col xs={12} sm={6}>
+                        <Card size="small">
+                          <Statistic
+                            title={isFa ? 'بهترین سرور' : 'Best Server'}
+                            value={benchResult.bestServer?.countryCode || '-'}
+                            suffix={benchResult.bestServer?.location || ''}
+                          />
+                        </Card>
+                      </Col>
+                      <Col xs={12} sm={6}>
+                        <Card size="small">
+                          <Statistic
+                            title={isFa ? 'سرعت دانلود واقعی' : 'Download'}
+                            value={benchResult.bestServer?.downloadMbps || 0}
+                            suffix="Mbps"
+                          />
+                        </Card>
+                      </Col>
+                      <Col xs={12} sm={6}>
+                        <Card size="small">
+                          <Statistic
+                            title={isFa ? 'بهترین MTU' : 'Best MTU'}
+                            value={benchResult.recommendedMtu}
+                          />
+                        </Card>
+                      </Col>
+                      <Col xs={12} sm={6}>
+                        <Card size="small">
+                          <Statistic
+                            title={isFa ? 'پینگ 64B' : 'Ping (64B)'}
+                            value={benchResult.bestServer?.pingMs || 0}
+                            suffix="ms"
+                          />
+                        </Card>
+                      </Col>
+                    </Row>
+
+                    <Table<ServerBenchResult>
+                      size="small"
+                      rowKey="connectionName"
+                      pagination={false}
+                      dataSource={benchResult.serverResults}
+                      columns={[
+                        {
+                          title: isFa ? 'سرور' : 'Server',
+                          render: (_: unknown, r: ServerBenchResult) =>
+                            `${countryFlag(r.countryCode)} ${r.country} - ${r.location}`,
+                        },
+                        { title: '64B Ping', dataIndex: 'pingMs', render: (v: number) => `${v} ms` },
+                        { title: 'Jitter', dataIndex: 'jitterMs', render: (v: number) => `${v} ms` },
+                        { title: '4KB', dataIndex: 'packet4kMs', render: (v: number) => (v ? `${v} ms` : '-') },
+                        {
+                          title: '64KB',
+                          dataIndex: 'fragmentationOk',
+                          render: (ok: boolean, r: ServerBenchResult) => (
+                            <Tag color={ok ? 'green' : 'red'}>
+                              {ok ? `${r.packet64kMs} ms` : isFa ? 'قطعه قطعه' : 'Fail'}
+                            </Tag>
+                          ),
+                        },
+                        {
+                          title: 'Mbps',
+                          dataIndex: 'downloadMbps',
+                          render: (v: number) => <strong>{v} Mbps</strong>,
+                        },
+                        {
+                          title: isFa ? 'امتیاز' : 'Score',
+                          dataIndex: 'score',
+                          render: (v: number) => <Tag color={v >= 70 ? 'green' : 'orange'}>{v}</Tag>,
+                        },
+                      ]}
+                    />
+
+                    {benchResult.mtuResults.length > 0 && (
+                      <Table<MTUBenchResult>
+                        size="small"
+                        rowKey="mtu"
+                        pagination={false}
+                        dataSource={benchResult.mtuResults}
+                        columns={[
+                          {
+                            title: 'MTU',
+                            dataIndex: 'mtu',
+                            render: (v: number, r: MTUBenchResult) => (
+                              <Space>
+                                <strong>{v}</strong>
+                                {r.recommended && (
+                                  <Tag color="green">{isFa ? 'پیشنهادی' : 'Best'}</Tag>
+                                )}
+                              </Space>
+                            ),
+                          },
+                          { title: 'Ping', dataIndex: 'pingMs', render: (v: number) => `${v} ms` },
+                          {
+                            title: '64KB',
+                            dataIndex: 'fragmentationOk',
+                            render: (ok: boolean) => (
+                              <Tag color={ok ? 'green' : 'red'}>{ok ? 'OK' : 'Frag'}</Tag>
+                            ),
+                          },
+                          {
+                            title: 'Mbps',
+                            dataIndex: 'downloadMbps',
+                            render: (v: number) => `${v} Mbps`,
+                          },
+                          {
+                            title: '',
+                            render: (_: unknown, r: MTUBenchResult) => (
+                              <Button size="small" onClick={() => setMtu(r.mtu)}>
+                                {isFa ? 'استفاده از این MTU' : 'Use MTU'}
+                              </Button>
+                            ),
+                          },
+                        ]}
+                      />
+                    )}
+                  </>
+                )}
+              </Space>
+            ),
+          },
+          {
+            key: 'per-user',
+            label: isFa ? '۴. انتخاب هوشمند هر کاربر' : '4. Per-User Smart Route',
+            children: (
+              <Space direction="vertical" style={{ width: '100%' }} size="middle">
+                <Alert
+                  type="success"
+                  showIcon
+                  message={
+                    isFa
+                      ? 'چون بالانسر سرور فقط پینگ دیتاسنتر خارج تا سورف‌شارک را می‌سنجد، این بخش برای هر کشور یک Inbound مجزا می‌سازد و در یک SubBalancer (leastPing) قرار می‌دهد تا گوشی هر کاربر خودش بین ترکیه، بلغارستان، آلمان و... بهترین پینگ را انتخاب کند.'
+                      : 'Creates per-country inbound routes plus a client-side leastPing SubBalancer so each user phone measures real end-to-end RTT across countries on their own ISP.'
+                  }
+                />
+                <Radio.Group value={perUserMode} onChange={(e) => setPerUserMode(e.target.value)}>
+                  <Radio.Button value="clone">
+                    {isFa ? 'کلون خودکار از یک Inbound پایه' : 'Auto-clone Base Inbound'}
+                  </Radio.Button>
+                  <Radio.Button value="bind">
+                    {isFa ? 'اتصال به Inboundهای موجود' : 'Bind Existing'}
+                  </Radio.Button>
+                </Radio.Group>
+
+                {perUserMode === 'clone' && (
+                  <Select
+                    style={{ width: '100%' }}
+                    placeholder={isFa ? 'انتخاب Inbound پایه (مستقیم یا پشت nginx-pro)' : 'Select Base Inbound'}
+                    value={baseInboundId}
+                    onChange={setBaseInboundId}
+                    options={inbounds.map((ib) => ({
+                      value: ib.id,
+                      label: `${ib.remark || ib.tag} (${ib.protocol}:${ib.port})`,
+                    }))}
+                  />
+                )}
+
+                <Select
+                  mode="multiple"
+                  style={{ width: '100%' }}
+                  placeholder={isFa ? 'انتخاب اوت‌باندهای کشورهای سورف‌شارک' : 'Select Surfshark Country Outbounds'}
+                  value={selectedOutTags}
+                  onChange={setSelectedOutTags}
+                  options={existingSurfshark.map((o) => ({
+                    value: o.tag || '',
+                    label: o.tag || '',
+                  }))}
+                />
+
+                <Input
+                  value={balancerRemark}
+                  onChange={(e) => setBalancerRemark(e.target.value)}
+                  placeholder="Smart Auto-Best (Surfshark)"
+                />
+
+                <Button
+                  type="primary"
+                  icon={<ThunderboltOutlined />}
+                  loading={perUserLoading}
+                  onClick={() => void handleSetupPerUser()}
+                >
+                  {isFa
+                    ? 'ساخت خودکار مسیر کشورها + SubBalancer هوشمند'
+                    : 'Create Per-User Smart Country Routing'}
+                </Button>
+              </Space>
+            ),
+          },
+        ]}
+      />
+    </Modal>
+  );
+}

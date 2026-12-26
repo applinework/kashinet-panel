@@ -5,12 +5,16 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"math"
 	"net"
 	"net/http"
 	"net/url"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/mhsanaei/3x-ui/v3/internal/web/service/outbound"
 )
 
 type OutboundServiceProbe struct {
@@ -21,15 +25,17 @@ type OutboundServiceProbe struct {
 }
 
 type OutboundInspectResult struct {
-	Tag         string                 `json:"tag"`
-	Protocol    string                 `json:"protocol"`
-	ExitIP      string                 `json:"exitIp"`
-	Country     string                 `json:"country"`
-	CountryCode string                 `json:"countryCode"`
-	ISP         string                 `json:"isp"`
-	PingMs      int64                  `json:"pingMs"`
-	Services    []OutboundServiceProbe `json:"services"`
-	Error       string                 `json:"error,omitempty"`
+	Tag          string                 `json:"tag"`
+	Protocol     string                 `json:"protocol"`
+	ExitIP       string                 `json:"exitIp"`
+	Country      string                 `json:"country"`
+	CountryCode  string                 `json:"countryCode"`
+	ISP          string                 `json:"isp"`
+	PingMs       int64                  `json:"pingMs"`
+	DownloadMbps float64                `json:"downloadMbps"`
+	MTU          int                    `json:"mtu,omitempty"`
+	Services     []OutboundServiceProbe `json:"services"`
+	Error        string                 `json:"error,omitempty"`
 }
 
 type OpsBalancerView struct {
@@ -128,21 +134,32 @@ func (s *OpsOutboundInspectorService) buildClientForOutbound(tag string) (*http.
 	return &http.Client{Transport: transport, Timeout: 8 * time.Second}, proto, nil
 }
 
-func (s *OpsOutboundInspectorService) InspectOutbound(tag string) (*OutboundInspectResult, error) {
-	tag = strings.TrimSpace(tag)
-	if tag == "" {
-		return nil, errors.New("outbound tag is required")
+func (s *OpsOutboundInspectorService) findTemplateOutbound(tag string) (map[string]any, []any) {
+	tpl, err := s.settingService.GetXrayConfigTemplate()
+	if err != nil || strings.TrimSpace(tpl) == "" {
+		return nil, nil
 	}
-	client, proto, err := s.buildClientForOutbound(tag)
-	if err != nil {
-		return nil, err
+	var cfg map[string]any
+	if json.Unmarshal([]byte(tpl), &cfg) != nil {
+		return nil, nil
 	}
-	res := &OutboundInspectResult{
-		Tag:      tag,
-		Protocol: proto,
-		Services: make([]OutboundServiceProbe, 0, 5),
+	rawOuts, ok := cfg["outbounds"].([]any)
+	if !ok {
+		return nil, nil
 	}
+	for _, r := range rawOuts {
+		m, ok := r.(map[string]any)
+		if !ok {
+			continue
+		}
+		if t, _ := m["tag"].(string); t == tag {
+			return m, rawOuts
+		}
+	}
+	return nil, rawOuts
+}
 
+func (s *OpsOutboundInspectorService) runInspectProbes(client *http.Client, res *OutboundInspectResult) {
 	start := time.Now()
 	resp, err := client.Get("http://ip-api.com/json/?fields=status,country,countryCode,isp,query")
 	res.PingMs = time.Since(start).Milliseconds()
@@ -164,6 +181,20 @@ func (s *OpsOutboundInspectorService) InspectOutbound(tag string) (*OutboundInsp
 	} else if err != nil {
 		res.Error = err.Error()
 	}
+
+	// Quick download throughput check (1 MB stream, bounded 5s).
+	dlCtx, dlCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	dlReq, _ := http.NewRequestWithContext(dlCtx, http.MethodGet, "https://speed.cloudflare.com/__down?bytes=1000000", nil)
+	dlStart := time.Now()
+	if dlResp, dlErr := client.Do(dlReq); dlErr == nil && dlResp != nil {
+		n, _ := io.Copy(io.Discard, io.LimitReader(dlResp.Body, 2<<20))
+		_ = dlResp.Body.Close()
+		ms := max(time.Since(dlStart).Milliseconds(), 1)
+		if n > 0 {
+			res.DownloadMbps = math.Round((float64(n)*8.0/(float64(ms)/1000.0)/1_000_000.0)*100) / 100
+		}
+	}
+	dlCancel()
 
 	targets := []struct {
 		name string
@@ -211,6 +242,50 @@ func (s *OpsOutboundInspectorService) InspectOutbound(tag string) (*OutboundInsp
 	}
 	wg.Wait()
 	res.Services = results
+}
+
+func (s *OpsOutboundInspectorService) InspectOutbound(tag string) (*OutboundInspectResult, error) {
+	tag = strings.TrimSpace(tag)
+	if tag == "" {
+		return nil, errors.New("outbound tag is required")
+	}
+
+	if ob, allOuts := s.findTemplateOutbound(tag); ob != nil {
+		proto, _ := ob["protocol"].(string)
+		lowerProto := strings.ToLower(proto)
+		res := &OutboundInspectResult{
+			Tag:      tag,
+			Protocol: proto,
+			Services: make([]OutboundServiceProbe, 0, 5),
+		}
+		if sm, ok := ob["settings"].(map[string]any); ok {
+			if m, ok := sm["mtu"].(float64); ok && m > 0 {
+				res.MTU = int(m)
+			}
+		}
+		switch lowerProto {
+		case "wireguard", "vless", "vmess", "trojan", "shadowsocks", "hysteria", "tuic", "masque", "amneziawg":
+			err := outbound.WithOutboundHTTPClient(ob, allOuts, nil, 8*time.Second, func(client *http.Client) error {
+				s.runInspectProbes(client, res)
+				return nil
+			})
+			if err != nil {
+				res.Error = err.Error()
+			}
+			return res, nil
+		}
+	}
+
+	client, proto, err := s.buildClientForOutbound(tag)
+	if err != nil {
+		return nil, err
+	}
+	res := &OutboundInspectResult{
+		Tag:      tag,
+		Protocol: proto,
+		Services: make([]OutboundServiceProbe, 0, 5),
+	}
+	s.runInspectProbes(client, res)
 	return res, nil
 }
 
