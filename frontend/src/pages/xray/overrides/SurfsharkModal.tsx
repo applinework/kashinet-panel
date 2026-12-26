@@ -57,11 +57,24 @@ interface SurfsharkModalProps {
 interface SurfsharkOutboundRow {
   tag?: string;
   protocol?: string;
-  settings?: {
-    mtu?: number;
-    noKernelTun?: boolean;
-    peers?: { endpoint?: string; publicKey?: string }[];
-  };
+  settings?: unknown;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function getSurfsharkPeers(settings: unknown): { endpoint?: string; publicKey?: string }[] {
+  if (!isRecord(settings) || !Array.isArray(settings.peers)) return [];
+  return settings.peers.filter(isRecord).map((p) => ({
+    endpoint: typeof p.endpoint === 'string' ? p.endpoint : undefined,
+    publicKey: typeof p.publicKey === 'string' ? p.publicKey : undefined,
+  }));
+}
+
+function getSurfsharkMtu(settings: unknown): number | undefined {
+  if (!isRecord(settings)) return undefined;
+  return typeof settings.mtu === 'number' ? settings.mtu : undefined;
 }
 
 interface SurfsharkData {
@@ -197,7 +210,7 @@ export default function SurfsharkModal({
       (o) =>
         o.protocol === 'wireguard' &&
         ((o.tag ?? '').toLowerCase().includes('surfshark') ||
-          o.settings?.peers?.some((p) => (p.endpoint ?? '').includes('surfshark.com'))),
+          getSurfsharkPeers(o.settings).some((p) => (p.endpoint ?? '').includes('surfshark.com'))),
     );
   }, [templateSettings?.outbounds]);
 
@@ -760,7 +773,7 @@ export default function SurfsharkModal({
                           closable={Boolean(onRemoveOutbound && ob.tag)}
                           onClose={() => ob.tag && onRemoveOutbound?.(ob.tag)}
                         >
-                          {ob.tag} {ob.settings?.mtu ? `(MTU ${ob.settings.mtu})` : ''}
+                          {ob.tag} {getSurfsharkMtu(ob.settings) ? `(MTU ${getSurfsharkMtu(ob.settings)})` : ''}
                         </Tag>
                       ))}
                     </Space>
