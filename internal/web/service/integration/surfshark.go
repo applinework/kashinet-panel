@@ -49,27 +49,51 @@ var (
 	surfsharkCacheData []SurfsharkCluster
 	surfsharkCacheAt   time.Time
 
+	surfsharkRotateMu sync.Mutex
+
 	surfsharkBatchRunner = outbound.WithOutboundsBatchClients
 )
 
+// SurfsharkIranServer defines a named Iran server or tunnel gateway to measure RTT against.
+type SurfsharkIranServer struct {
+	Name    string `json:"name"`
+	Address string `json:"address"`
+}
+
+// SurfsharkAutoRotateConfig defines scheduled Autopilot benchmark & rotation settings.
+type SurfsharkAutoRotateConfig struct {
+	Enabled           bool     `json:"enabled"`
+	IntervalHours     int      `json:"intervalHours"` // 1, 3, 6, 12, 24
+	TopN              int      `json:"topN"`          // default 6
+	Scope             string   `json:"scope"`         // nearby | all | custom
+	CountryCodes      []string `json:"countryCodes,omitempty"`
+	TargetInboundID   int      `json:"targetInboundId,omitempty"`
+	BlockQUIC         bool     `json:"blockQuic"`
+	LastRotateAt      int64    `json:"lastRotateAt,omitempty"`
+	LastRotateSummary string   `json:"lastRotateSummary,omitempty"`
+	LastRotateTags    []string `json:"lastRotateTags,omitempty"`
+}
+
 // SurfsharkService manages Surfshark WireGuard credentials, live cluster catalog,
-// multi-packet/MTU benchmarking, and per-user multi-country smart routing.
+// multi-packet/MTU benchmarking, scheduled Autopilot rotation, and smart routing.
 type SurfsharkService struct {
 	service.SettingService
 }
 
 // SurfsharkCredentials holds the stored Surfshark WireGuard identity and mode.
 type SurfsharkCredentials struct {
-	PrivateKey         string   `json:"privateKey"`
-	PublicKey          string   `json:"publicKey"`
-	Address            string   `json:"address"`
-	DNS                []string `json:"dns"`
-	ConnectionMode     string   `json:"connectionMode"` // tunneled | direct | hybrid
-	IranServerAddr     string   `json:"iranServerAddr,omitempty"`
-	RecommendedMTU     int      `json:"recommendedMtu"`
-	KernelTunSupported bool     `json:"kernelTunSupported"`
-	HasKey             bool     `json:"hasKey"`
-	UpdatedAt          int64    `json:"updatedAt"`
+	PrivateKey         string                    `json:"privateKey"`
+	PublicKey          string                    `json:"publicKey"`
+	Address            string                    `json:"address"`
+	DNS                []string                  `json:"dns"`
+	ConnectionMode     string                    `json:"connectionMode"` // tunneled | direct | hybrid
+	IranServerAddr     string                    `json:"iranServerAddr,omitempty"`
+	IranServers        []SurfsharkIranServer     `json:"iranServers,omitempty"`
+	AutoRotate         SurfsharkAutoRotateConfig `json:"autoRotate"`
+	RecommendedMTU     int                       `json:"recommendedMtu"`
+	KernelTunSupported bool                      `json:"kernelTunSupported"`
+	HasKey             bool                      `json:"hasKey"`
+	UpdatedAt          int64                     `json:"updatedAt"`
 }
 
 // SurfsharkCluster represents a single WireGuard cluster from Surfshark's public API.
@@ -277,11 +301,17 @@ func ParseSurfsharkInput(input string, mode string) (*SurfsharkCredentials, erro
 	return creds, nil
 }
 
-// ParseAndSaveCredentials parses, validates, and persists Surfshark credentials.
+// ParseAndSaveCredentials parses, validates, and persists Surfshark credentials
+// while preserving any saved IranServers and AutoRotate settings.
 func (s *SurfsharkService) ParseAndSaveCredentials(input string, mode string) (*SurfsharkCredentials, error) {
 	creds, err := ParseSurfsharkInput(input, mode)
 	if err != nil {
 		return nil, err
+	}
+	if prev, gErr := s.GetData(); gErr == nil && prev != nil {
+		creds.IranServerAddr = prev.IranServerAddr
+		creds.IranServers = prev.IranServers
+		creds.AutoRotate = prev.AutoRotate
 	}
 	raw, err := json.Marshal(creds)
 	if err != nil {
@@ -291,6 +321,204 @@ func (s *SurfsharkService) ParseAndSaveCredentials(input string, mode string) (*
 		return nil, err
 	}
 	return creds, nil
+}
+
+// SaveIranServers validates and persists the list of Iran servers/gateways.
+func (s *SurfsharkService) SaveIranServers(servers []SurfsharkIranServer) (*SurfsharkCredentials, error) {
+	creds, err := s.GetData()
+	if err != nil {
+		return nil, err
+	}
+	cleaned := make([]SurfsharkIranServer, 0, len(servers))
+	for _, srv := range servers {
+		addr := strings.TrimSpace(srv.Address)
+		if addr == "" {
+			continue
+		}
+		host, _ := normalizeIranTarget(addr)
+		if host == "" || isPrivateIranHost(host) {
+			return nil, common.NewErrorf("invalid or private Iran server address: %q", addr)
+		}
+		name := strings.TrimSpace(srv.Name)
+		if name == "" {
+			name = addr
+		}
+		cleaned = append(cleaned, SurfsharkIranServer{Name: name, Address: addr})
+	}
+	creds.IranServers = cleaned
+	if len(cleaned) > 0 {
+		creds.IranServerAddr = cleaned[0].Address
+	} else {
+		creds.IranServerAddr = ""
+	}
+	raw, err := json.Marshal(creds)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.SetSurfshark(string(raw)); err != nil {
+		return nil, err
+	}
+	return creds, nil
+}
+
+// SaveAutoRotateConfig persists scheduled Autopilot benchmark & rotation settings.
+func (s *SurfsharkService) SaveAutoRotateConfig(cfg SurfsharkAutoRotateConfig) (*SurfsharkCredentials, error) {
+	creds, err := s.GetData()
+	if err != nil {
+		return nil, err
+	}
+	if cfg.IntervalHours < 1 || cfg.IntervalHours > 72 {
+		cfg.IntervalHours = 3
+	}
+	if cfg.TopN < 2 || cfg.TopN > 30 {
+		cfg.TopN = 6
+	}
+	switch strings.ToLower(strings.TrimSpace(cfg.Scope)) {
+	case "all":
+		cfg.Scope = "all"
+	case "custom":
+		cfg.Scope = "custom"
+	default:
+		cfg.Scope = "nearby"
+	}
+	cfg.LastRotateAt = creds.AutoRotate.LastRotateAt
+	cfg.LastRotateSummary = creds.AutoRotate.LastRotateSummary
+	cfg.LastRotateTags = creds.AutoRotate.LastRotateTags
+	creds.AutoRotate = cfg
+	raw, err := json.Marshal(creds)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.SetSurfshark(string(raw)); err != nil {
+		return nil, err
+	}
+	return creds, nil
+}
+
+// RunAutoRotate benchmarks candidate Surfshark exits against registered Iran
+// servers (plus global RTT & speed) and atomically replaces surfshark-* outbounds
+// in Xray with the fresh Top N winners behind App-Aware burstObservatory.
+func (s *SurfsharkService) RunAutoRotate() (*SurfsharkAutoRotateConfig, error) {
+	if !surfsharkRotateMu.TryLock() {
+		return nil, common.NewError("Surfshark auto-rotation is already running")
+	}
+	defer surfsharkRotateMu.Unlock()
+
+	creds, err := s.GetData()
+	if err != nil {
+		return nil, err
+	}
+	if !creds.HasKey {
+		return nil, common.NewError("Surfshark PrivateKey is not configured")
+	}
+	cfg := creds.AutoRotate
+	if cfg.TopN < 2 || cfg.TopN > 30 {
+		cfg.TopN = 6
+	}
+	if cfg.IntervalHours < 1 {
+		cfg.IntervalHours = 3
+	}
+	benchReq := SurfsharkBenchmarkRequest{
+		ConnectionMode: creds.ConnectionMode,
+		IranServerAddr: creds.IranServerAddr,
+		SkipMTUSweep:   true,
+	}
+	switch cfg.Scope {
+	case "all":
+		benchReq.ScanAllCountries = true
+		benchReq.MaxServers = 120
+	case "custom":
+		benchReq.CountryCodes = cfg.CountryCodes
+		benchReq.MaxServers = max(12, cfg.TopN*2)
+	default:
+		benchReq.CountryCodes = []string{"DE", "NL", "BE", "FR", "AT", "CH", "LU", "FI", "GB", "TR", "BG", "AE", "IT", "SE"}
+		benchReq.MaxServers = 14
+	}
+	bench, err := s.RunBenchmark(benchReq)
+	if err != nil {
+		return nil, err
+	}
+	var winners []SurfsharkServerBenchResult
+	for _, sr := range bench.ServerResults {
+		if sr.Success {
+			winners = append(winners, sr)
+			if len(winners) >= cfg.TopN {
+				break
+			}
+		}
+	}
+	if len(winners) == 0 {
+		return nil, common.NewError("auto-rotate benchmark found no reachable Surfshark clusters; keeping existing config")
+	}
+	mtu := creds.RecommendedMTU
+	if mtu < 1280 || mtu > 1400 {
+		mtu = 1360
+	}
+	obs := make([]map[string]any, 0, len(winners))
+	countries := make([]SurfsharkCountryTarget, 0, len(winners))
+	tags := make([]string, 0, len(winners))
+	for _, w := range winners {
+		tag := SanitizeSurfsharkTag(w.ConnectionName)
+		cl := SurfsharkCluster{
+			ConnectionName: w.ConnectionName,
+			Country:        w.Country,
+			CountryCode:    w.CountryCode,
+			Location:       w.Location,
+			PubKey:         w.PubKey,
+			Load:           w.Load,
+		}
+		obs = append(obs, BuildWireGuardOutbound(creds, cl, tag, mtu, 25, false))
+		countries = append(countries, SurfsharkCountryTarget{
+			OutboundTag: tag,
+			CountryCode: w.CountryCode,
+			Country:     w.Location,
+		})
+		tags = append(tags, tag)
+	}
+
+	targetIB := cfg.TargetInboundID
+	if targetIB > 0 {
+		appAware := true
+		blockQuic := cfg.BlockQUIC
+		_, err = s.SetupPerUserSmartRouting(SurfsharkPerUserRequest{
+			Mode:                "clean_single",
+			BaseInboundID:       targetIB,
+			Countries:           countries,
+			Outbounds:           obs,
+			CreateSubBalancer:   false,
+			AppAwareObservatory: &appAware,
+			BlockQUIC:           &blockQuic,
+		})
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	best := winners[0]
+	summary := fmt.Sprintf("Top %d updated (#1: %s %s — %dms, %.1f Mbps)", len(tags), best.CountryCode, best.Location, best.PingMs, best.DownloadMbps)
+	if best.IranPingMs > 0 {
+		summary = fmt.Sprintf("Top %d updated (#1: %s %s — Iran %dms, Global %dms, %.1f Mbps)", len(tags), best.CountryCode, best.Location, best.IranPingMs, best.PingMs, best.DownloadMbps)
+	}
+	creds.AutoRotate.LastRotateAt = time.Now().Unix()
+	creds.AutoRotate.LastRotateSummary = summary
+	creds.AutoRotate.LastRotateTags = tags
+	if raw, mErr := json.Marshal(creds); mErr == nil {
+		_ = s.SetSurfshark(string(raw))
+	}
+	return &creds.AutoRotate, nil
+}
+
+// CheckAndRunScheduledRotate runs Autopilot rotation if enabled and due.
+func (s *SurfsharkService) CheckAndRunScheduledRotate() {
+	creds, err := s.GetData()
+	if err != nil || !creds.HasKey || !creds.AutoRotate.Enabled || creds.AutoRotate.IntervalHours < 1 {
+		return
+	}
+	now := time.Now().Unix()
+	intervalSec := int64(creds.AutoRotate.IntervalHours) * 3600
+	if creds.AutoRotate.LastRotateAt == 0 || now-creds.AutoRotate.LastRotateAt >= intervalSec {
+		_, _ = s.RunAutoRotate()
+	}
 }
 
 // GetData returns the stored Surfshark credentials and live host kernel TUN capability.
@@ -305,6 +533,12 @@ func (s *SurfsharkService) GetData() (*SurfsharkCredentials, error) {
 		ConnectionMode:     "tunneled",
 		RecommendedMTU:     surfsharkDefaultMTU,
 		KernelTunSupported: !xray.KernelTunBlocked(),
+		AutoRotate: SurfsharkAutoRotateConfig{
+			IntervalHours: 3,
+			TopN:          6,
+			Scope:         "nearby",
+			BlockQUIC:     true,
+		},
 	}
 	if strings.TrimSpace(raw) != "" {
 		if err := json.Unmarshal([]byte(raw), creds); err == nil {
@@ -966,6 +1200,11 @@ func (s *SurfsharkService) RunBenchmark(req SurfsharkBenchmarkRequest) (*Surfsha
 	best := serverResults[0]
 	resp.BestServer = &best
 
+	// Skip Stage B MTU sweep when requested (e.g., fast Autopilot rotations).
+	if req.SkipMTUSweep {
+		return resp, nil
+	}
+
 	// Stage B: MTU sweep on winning server.
 	mtus := req.MTUs
 	if len(mtus) == 0 {
@@ -1036,12 +1275,14 @@ func (s *SurfsharkService) RunBenchmark(req SurfsharkBenchmarkRequest) (*Surfsha
 
 func SetupPerUserDefaultMode(mode string) string {
 	switch strings.ToLower(strings.TrimSpace(mode)) {
+	case "single_port":
+		return "single_port"
 	case "clone":
 		return "clone"
 	case "bind":
 		return "bind"
 	default:
-		return "single_port"
+		return "clean_single"
 	}
 }
 
@@ -1079,6 +1320,33 @@ func (s *SurfsharkService) SetupPerUserSmartRouting(req SurfsharkPerUserRequest)
 	baseInboundTag := ""
 
 	switch mode {
+	case "clean_single":
+		if req.BaseInboundID <= 0 {
+			return nil, common.NewError("baseInboundId is required in clean_single mode")
+		}
+		var base model.Inbound
+		if err := db.First(&base, req.BaseInboundID).Error; err != nil {
+			return nil, common.NewErrorf("base inbound %d not found: %v", req.BaseInboundID, err)
+		}
+		baseInboundTag = base.Tag
+
+		// Enable anti-stall sniffing on the single base inbound.
+		sniffJSON := `{"enabled":true,"destOverride":["http","tls","quic","fakedns"],"metadataOnly":false,"routeOnly":true}`
+		_ = db.Model(&base).Update("sniffing", sniffJSON).Error
+
+		// Remove managed ss-smart-* override hosts & SubBalancer so client sub shows STRICTLY 1 clean config.
+		_ = db.Where("inbound_id = ? AND group_id LIKE ?", base.Id, "ss-smart-%").Delete(&model.Host{}).Error
+		sbSvc := &service.SubBalancerService{}
+		if list, err := sbSvc.List(); err == nil {
+			for _, item := range list {
+				if strings.Contains(item.Remark, "Surfshark") {
+					_ = sbSvc.Delete(item.Id)
+				}
+			}
+		}
+		inboundIDs = []int{base.Id}
+		inboundTags = []string{base.Tag}
+
 	case "single_port":
 		if req.BaseInboundID <= 0 {
 			return nil, common.NewError("baseInboundId is required in single_port mode")
@@ -1375,7 +1643,7 @@ func (s *SurfsharkService) SetupPerUserSmartRouting(req SurfsharkPerUserRequest)
 	for _, r := range routes {
 		filtered = append(filtered, r)
 	}
-	if mode == "single_port" && baseInboundTag != "" && len(outTags) > 0 {
+	if (mode == "single_port" || mode == "clean_single") && baseInboundTag != "" && len(outTags) > 0 {
 		if appAware && len(outTags) > 1 {
 			filtered = append(filtered, map[string]any{
 				"type":        "field",

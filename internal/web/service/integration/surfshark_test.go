@@ -95,7 +95,7 @@ func TestVlessRouteRangeAvoidsUUIDv4(t *testing.T) {
 	if r := vlessRouteForIndex(0); r != "101" {
 		t.Fatalf("expected route 101, got %s", r)
 	}
-	if SetupPerUserDefaultMode("") != "single_port" {
-		t.Fatalf("expected default mode single_port")
+	if SetupPerUserDefaultMode("") != "clean_single" {
+		t.Fatalf("expected default mode clean_single")
 	}
 }

@@ -77,6 +77,24 @@ function getSurfsharkMtu(settings: unknown): number | undefined {
   return typeof settings.mtu === 'number' ? settings.mtu : undefined;
 }
 
+interface SurfsharkIranServer {
+  name: string;
+  address: string;
+}
+
+interface SurfsharkAutoRotateConfig {
+  enabled: boolean;
+  intervalHours: number;
+  topN: number;
+  scope: 'nearby' | 'all' | 'custom';
+  countryCodes?: string[];
+  targetInboundId?: number;
+  blockQuic: boolean;
+  lastRotateAt?: number;
+  lastRotateSummary?: string;
+  lastRotateTags?: string[];
+}
+
 interface SurfsharkData {
   privateKey?: string;
   publicKey?: string;
@@ -84,6 +102,8 @@ interface SurfsharkData {
   dns?: string[];
   connectionMode?: 'tunneled' | 'direct' | 'hybrid';
   iranServerAddr?: string;
+  iranServers?: SurfsharkIranServer[];
+  autoRotate?: SurfsharkAutoRotateConfig;
   recommendedMtu?: number;
   kernelTunSupported?: boolean;
   hasKey?: boolean;
@@ -204,7 +224,7 @@ export default function SurfsharkModal({
   const [benchResult, setBenchResult] = useState<BenchmarkResponse | null>(null);
 
   const [inbounds, setInbounds] = useState<InboundOption[]>([]);
-  const [perUserMode, setPerUserMode] = useState<'single_port' | 'clone' | 'bind'>('single_port');
+  const [perUserMode, setPerUserMode] = useState<'clean_single' | 'single_port' | 'clone' | 'bind'>('clean_single');
   const [baseInboundId, setBaseInboundId] = useState<number | undefined>(undefined);
   const [selectedOutTags, setSelectedOutTags] = useState<string[]>([]);
   const [balancerRemark, setBalancerRemark] = useState('Smart Auto-Best (Surfshark)');
@@ -212,6 +232,21 @@ export default function SurfsharkModal({
   const [blockQuic, setBlockQuic] = useState(true);
   const [hideRawCountries, setHideRawCountries] = useState(false);
   const [perUserLoading, setPerUserLoading] = useState(false);
+
+  const [iranServers, setIranServers] = useState<SurfsharkIranServer[]>([]);
+  const [newIranName, setNewIranName] = useState('');
+  const [newIranAddr, setNewIranAddr] = useState('');
+  const [iranSaving, setIranSaving] = useState(false);
+
+  const [autoRotate, setAutoRotate] = useState<SurfsharkAutoRotateConfig>({
+    enabled: false,
+    intervalHours: 3,
+    topN: 6,
+    scope: 'nearby',
+    blockQuic: true,
+  });
+  const [rotateSaving, setRotateSaving] = useState(false);
+  const [rotateRunning, setRotateRunning] = useState(false);
 
   const existingSurfshark = useMemo(() => {
     return (templateSettings?.outbounds ?? []).filter(
@@ -232,6 +267,23 @@ export default function SurfsharkModal({
       setMtu(d.recommendedMtu || defaultMtuForMode(nextMode));
       if (d.iranServerAddr) {
         setIranServerAddr(d.iranServerAddr);
+      }
+      if (Array.isArray(d.iranServers)) {
+        setIranServers(d.iranServers);
+      }
+      if (d.autoRotate) {
+        setAutoRotate({
+          enabled: Boolean(d.autoRotate.enabled),
+          intervalHours: d.autoRotate.intervalHours || 3,
+          topN: d.autoRotate.topN || 6,
+          scope: d.autoRotate.scope || 'nearby',
+          countryCodes: d.autoRotate.countryCodes,
+          targetInboundId: d.autoRotate.targetInboundId,
+          blockQuic: d.autoRotate.blockQuic !== false,
+          lastRotateAt: d.autoRotate.lastRotateAt,
+          lastRotateSummary: d.autoRotate.lastRotateSummary,
+          lastRotateTags: d.autoRotate.lastRotateTags,
+        });
       }
       if (d.kernelTunSupported === false) {
         setUseKernelTun(false);
@@ -493,8 +545,69 @@ export default function SurfsharkModal({
     setSelectedNames(names);
   };
 
+  const handleSaveIranServers = async (nextList?: SurfsharkIranServer[]) => {
+    const list = nextList ?? iranServers;
+    setIranSaving(true);
+    try {
+      const res = await HttpUtil.post(
+        '/panel/api/xray/surfshark/saveIranServers',
+        { iranServers: list },
+        JSON_OPTS,
+      );
+      if (res?.success && res.obj) {
+        const d = res.obj as SurfsharkData;
+        setIranServers(d.iranServers ?? list);
+        if (d.iranServerAddr !== undefined) setIranServerAddr(d.iranServerAddr);
+        messageApi.success(isFa ? 'لیست سرورهای ایران ذخیره شد' : 'Iran servers saved');
+      } else {
+        messageApi.error(res?.msg || 'Failed to save Iran servers');
+      }
+    } finally {
+      setIranSaving(false);
+    }
+  };
+
+  const handleSaveAutoRotate = async () => {
+    setRotateSaving(true);
+    try {
+      const res = await HttpUtil.post(
+        '/panel/api/xray/surfshark/saveAutoRotate',
+        autoRotate,
+        JSON_OPTS,
+      );
+      if (res?.success && res.obj) {
+        const d = res.obj as SurfsharkData;
+        if (d.autoRotate) setAutoRotate(d.autoRotate);
+        messageApi.success(
+          isFa ? 'تنظیمات اتوپایلوت و چرخش خودکار ذخیره شد' : 'Autopilot schedule saved',
+        );
+      } else {
+        messageApi.error(res?.msg || 'Failed to save autopilot settings');
+      }
+    } finally {
+      setRotateSaving(false);
+    }
+  };
+
+  const handleRotateNow = async () => {
+    setRotateRunning(true);
+    try {
+      const res = await HttpUtil.post('/panel/api/xray/surfshark/rotateNow', {}, JSON_OPTS);
+      if (res?.success && res.obj) {
+        const ar = res.obj as SurfsharkAutoRotateConfig;
+        setAutoRotate(ar);
+        messageApi.success(ar.lastRotateSummary || (isFa ? 'چرخش خودکار انجام شد' : 'Rotated'));
+        onRefreshXrayData?.();
+      } else {
+        messageApi.error(res?.msg || 'Auto-rotate failed');
+      }
+    } finally {
+      setRotateRunning(false);
+    }
+  };
+
   const handleSetupPerUser = async () => {
-    if ((perUserMode === 'single_port' || perUserMode === 'clone') && !baseInboundId) {
+    if ((perUserMode === 'clean_single' || perUserMode === 'single_port' || perUserMode === 'clone') && !baseInboundId) {
       messageApi.warning(
         isFa ? 'یک Inbound پایه انتخاب کنید' : 'Select a base inbound first',
       );
@@ -523,7 +636,7 @@ export default function SurfsharkModal({
           baseInboundId: baseInboundId || 0,
           countries,
           outbounds: outboundsToPersist,
-          createSubBalancer: true,
+          createSubBalancer: perUserMode !== 'clean_single',
           balancerRemark,
           appAwareObservatory: appAwareObs,
           blockQuic,
@@ -1063,8 +1176,11 @@ export default function SurfsharkModal({
                   }
                 />
                 <Radio.Group value={perUserMode} onChange={(e) => setPerUserMode(e.target.value)}>
+                  <Radio.Button value="clean_single">
+                    {isFa ? '۱ کانفیگ واحد و تمیز در گوشی مشتری (پیشنهادی)' : 'Clean Single Config (Recommended)'}
+                  </Radio.Button>
                   <Radio.Button value="single_port">
-                    {isFa ? 'تک‌پورت هوشمند (vlessRoute — پیشنهادی)' : 'Single-Port vlessRoute (Recommended)'}
+                    {isFa ? 'چند مسیر روی ۱ پورت (vlessRoute)' : 'Multi-Route Single Port'}
                   </Radio.Button>
                   <Radio.Button value="clone">
                     {isFa ? 'کلون پورت مجزا' : 'Clone Ports'}
@@ -1074,7 +1190,7 @@ export default function SurfsharkModal({
                   </Radio.Button>
                 </Radio.Group>
 
-                {(perUserMode === 'single_port' || perUserMode === 'clone') && (
+                {(perUserMode === 'clean_single' || perUserMode === 'single_port' || perUserMode === 'clone') && (
                   <Select
                     style={{ width: '100%' }}
                     placeholder={isFa ? 'انتخاب Inbound پایه (مستقیم یا پشت nginx-pro)' : 'Select Base Inbound'}
@@ -1128,10 +1244,154 @@ export default function SurfsharkModal({
                   loading={perUserLoading}
                   onClick={() => void handleSetupPerUser()}
                 >
-                  {isFa
-                    ? 'ساخت خودکار مسیر کشورها + SubBalancer هوشمند'
-                    : 'Create Per-User Smart Country Routing'}
+                  {perUserMode === 'clean_single'
+                    ? isFa
+                      ? 'پاکسازی ساب روی ۱ کانفیگ واحد + بالانسر هوشمند'
+                      : 'Apply Clean Single Config + Smart Balancer'
+                    : isFa
+                      ? 'ساخت خودکار مسیر کشورها + SubBalancer هوشمند'
+                      : 'Create Per-User Smart Country Routing'}
                 </Button>
+              </Space>
+            ),
+          },
+          {
+            key: 'autopilot',
+            label: isFa ? '۵. اتوپایلوت و سرورهای ایران' : '5. Autopilot & Iran IPs',
+            children: (
+              <Space direction="vertical" style={{ width: '100%' }} size="middle">
+                <Card
+                  size="small"
+                  title={isFa ? 'ثبت سرورهای ایران (برای تست پینگ واقعی به ایران)' : 'Registered Iran Servers'}
+                >
+                  <Space wrap style={{ marginBottom: 10 }}>
+                    <Input
+                      placeholder={isFa ? 'نام (مثلاً همراه اول / تانل ۱)' : 'Name (e.g. MCI Tunnel)'}
+                      value={newIranName}
+                      onChange={(e) => setNewIranName(e.target.value)}
+                      style={{ width: 200 }}
+                    />
+                    <Input
+                      placeholder="185.x.x.x:443"
+                      value={newIranAddr}
+                      onChange={(e) => setNewIranAddr(e.target.value)}
+                      style={{ width: 200 }}
+                    />
+                    <Button
+                      icon={<PlusOutlined />}
+                      onClick={() => {
+                        if (!newIranAddr.trim()) return;
+                        const next = [
+                          ...iranServers,
+                          { name: newIranName.trim() || newIranAddr.trim(), address: newIranAddr.trim() },
+                        ];
+                        setIranServers(next);
+                        setNewIranName('');
+                        setNewIranAddr('');
+                        void handleSaveIranServers(next);
+                      }}
+                    >
+                      {isFa ? 'افزودن' : 'Add'}
+                    </Button>
+                  </Space>
+                  <Space wrap>
+                    {iranServers.map((srv, idx) => (
+                      <Tag
+                        key={`${srv.address}-${idx}`}
+                        closable
+                        color="blue"
+                        onClose={() => {
+                          const next = iranServers.filter((_, i) => i !== idx);
+                          setIranServers(next);
+                          void handleSaveIranServers(next);
+                        }}
+                      >
+                        {srv.name}: {srv.address}
+                      </Tag>
+                    ))}
+                    {iranServers.length === 0 && (
+                      <Text type="secondary">
+                        {isFa ? 'هنوز سرور ایرانی ثبت نشده است.' : 'No Iran servers registered yet.'}
+                      </Text>
+                    )}
+                  </Space>
+                </Card>
+
+                <Card
+                  size="small"
+                  title={isFa ? 'چرخش و بنچمارک خودکار ساعتی (Autopilot)' : 'Scheduled Auto-Benchmark & Rotate'}
+                >
+                  <Space direction="vertical" style={{ width: '100%' }} size="small">
+                    <Space wrap>
+                      <Switch
+                        checked={autoRotate.enabled}
+                        onChange={(v) => setAutoRotate((prev) => ({ ...prev, enabled: v }))}
+                      />
+                      <Text strong>{isFa ? 'فعال‌سازی اتوپایلوت' : 'Enable Autopilot'}</Text>
+                      <Select
+                        style={{ width: 150 }}
+                        value={autoRotate.intervalHours}
+                        onChange={(v) => setAutoRotate((prev) => ({ ...prev, intervalHours: v }))}
+                        options={[
+                          { value: 1, label: isFa ? 'هر ۱ ساعت' : 'Every 1h' },
+                          { value: 3, label: isFa ? 'هر ۳ ساعت' : 'Every 3h' },
+                          { value: 6, label: isFa ? 'هر ۶ ساعت' : 'Every 6h' },
+                          { value: 12, label: isFa ? 'هر ۱۲ ساعت' : 'Every 12h' },
+                          { value: 24, label: isFa ? 'هر ۲۴ ساعت' : 'Every 24h' },
+                        ]}
+                      />
+                      <InputNumber
+                        min={2}
+                        max={30}
+                        addonBefore={isFa ? 'Top N' : 'Top N'}
+                        value={autoRotate.topN}
+                        onChange={(v) => setAutoRotate((prev) => ({ ...prev, topN: v || 6 }))}
+                        style={{ width: 125 }}
+                      />
+                      <Select
+                        style={{ width: 180 }}
+                        value={autoRotate.scope}
+                        onChange={(v) => setAutoRotate((prev) => ({ ...prev, scope: v }))}
+                        options={[
+                          { value: 'nearby', label: isFa ? 'کشورهای نزدیک و سریع' : 'Nearby Tier-1' },
+                          { value: 'all', label: isFa ? 'همه کشورهای دنیا' : 'All Countries' },
+                          { value: 'custom', label: isFa ? 'کشورهای انتخابی' : 'Custom' },
+                        ]}
+                      />
+                    </Space>
+                    <Select
+                      allowClear
+                      style={{ width: '100%' }}
+                      placeholder={isFa ? 'Inbound هدف (مثلاً auto:2057)' : 'Target Single Inbound'}
+                      value={autoRotate.targetInboundId}
+                      onChange={(v) => setAutoRotate((prev) => ({ ...prev, targetInboundId: v }))}
+                      options={inbounds.map((ib) => ({
+                        value: ib.id,
+                        label: `${ib.remark || ib.tag} (${ib.protocol}:${ib.port})`,
+                      }))}
+                    />
+                    {autoRotate.lastRotateSummary && (
+                      <Alert type="info" showIcon message={autoRotate.lastRotateSummary} />
+                    )}
+                    <Space wrap>
+                      <Button
+                        type="primary"
+                        icon={<SaveOutlined />}
+                        loading={rotateSaving || iranSaving}
+                        onClick={() => void handleSaveAutoRotate()}
+                      >
+                        {isFa ? 'ذخیره تنظیمات اتوپایلوت' : 'Save Autopilot'}
+                      </Button>
+                      <Button
+                        icon={<ThunderboltOutlined />}
+                        loading={rotateRunning}
+                        onClick={() => void handleRotateNow()}
+                      >
+                        {isFa ? 'تست و چرخش خودکار همین الان' : 'Rotate Now'}
+                      </Button>
+                    </Space>
+                  </Space>
+                </Card>
               </Space>
             ),
           },

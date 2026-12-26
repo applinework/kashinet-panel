@@ -415,6 +415,24 @@ func (a *XraySettingController) surfshark(c *gin.Context) {
 			break
 		}
 		resp, err = a.SurfsharkService.SetupPerUserSmartRouting(req)
+	case "saveIranServers":
+		var payload struct {
+			IranServers []integration.SurfsharkIranServer `json:"iranServers"`
+		}
+		if bindErr := c.ShouldBindJSON(&payload); bindErr != nil {
+			err = bindErr
+			break
+		}
+		resp, err = a.SurfsharkService.SaveIranServers(payload.IranServers)
+	case "saveAutoRotate":
+		var cfg integration.SurfsharkAutoRotateConfig
+		if bindErr := c.ShouldBindJSON(&cfg); bindErr != nil {
+			err = bindErr
+			break
+		}
+		resp, err = a.SurfsharkService.SaveAutoRotateConfig(cfg)
+	case "rotateNow":
+		resp, err = a.SurfsharkService.RunAutoRotate()
 	default:
 		jsonMsg(c, "unknown action", common.NewError("unknown action"))
 		return
