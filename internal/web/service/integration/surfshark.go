@@ -51,6 +51,20 @@ var (
 
 	surfsharkRotateMu sync.Mutex
 
+	// surfsharkPrimaryHubs prioritizes high-capacity Tier-1 European IXP hubs
+	// so low-load secondary cities never crowd out the fastest low-ping nodes.
+	surfsharkPrimaryHubs = map[string]int{
+		"de-fra.prod.surfshark.com": 1,
+		"nl-ams.prod.surfshark.com": 2,
+		"fr-par.prod.surfshark.com": 3,
+		"ch-zur.prod.surfshark.com": 4,
+		"be-bru.prod.surfshark.com": 5,
+		"at-vie.prod.surfshark.com": 6,
+		"de-ber.prod.surfshark.com": 7,
+		"lu-ste.prod.surfshark.com": 8,
+		"it-mil.prod.surfshark.com": 9,
+	}
+
 	surfsharkGuardMu          sync.Mutex
 	surfsharkDegradeCandidate string
 	surfsharkDegradeStreak    int
@@ -444,7 +458,7 @@ func (s *SurfsharkService) RunAutoRotate() (*SurfsharkAutoRotateConfig, error) {
 		benchReq.MaxServers = min(12, max(6, cfg.TopN*2))
 	default:
 		benchReq.CountryCodes = []string{"DE", "NL", "AT", "CH", "BE", "FR", "LU", "IT"}
-		benchReq.MaxServers = 8
+		benchReq.MaxServers = 9
 	}
 	bench, err := s.RunBenchmark(benchReq)
 	if err != nil {
@@ -937,12 +951,60 @@ func selectBenchmarkCandidates(all []SurfsharkCluster, req SurfsharkBenchmarkReq
 			want[strings.ToUpper(strings.TrimSpace(cc))] = true
 		}
 		var picked []SurfsharkCluster
+		pickedConn := make(map[string]bool)
+		seenCountry := make(map[string]bool)
+
+		// Pass 0: Prioritize Tier-1 IXP hubs in requested countries (sorted by priority).
+		var hubs []SurfsharkCluster
 		for _, c := range all {
 			if want[strings.ToUpper(c.CountryCode)] {
-				picked = append(picked, c)
-				if len(picked) >= maxN {
-					break
+				if _, isHub := surfsharkPrimaryHubs[strings.ToLower(c.ConnectionName)]; isHub {
+					hubs = append(hubs, c)
 				}
+			}
+		}
+		sort.SliceStable(hubs, func(i, j int) bool {
+			return surfsharkPrimaryHubs[strings.ToLower(hubs[i].ConnectionName)] < surfsharkPrimaryHubs[strings.ToLower(hubs[j].ConnectionName)]
+		})
+		for _, c := range hubs {
+			if len(picked) >= maxN {
+				break
+			}
+			cn := strings.ToLower(c.ConnectionName)
+			if pickedConn[cn] {
+				continue
+			}
+			if seenCountry[c.CountryCode] && maxN < 8 {
+				continue
+			}
+			pickedConn[cn] = true
+			seenCountry[c.CountryCode] = true
+			picked = append(picked, c)
+		}
+
+		// Pass 1: Ensure at least 1 lowest-load cluster for any remaining requested country.
+		for _, c := range all {
+			if len(picked) >= maxN {
+				break
+			}
+			cc := strings.ToUpper(c.CountryCode)
+			cn := strings.ToLower(c.ConnectionName)
+			if want[cc] && !seenCountry[cc] && !pickedConn[cn] {
+				pickedConn[cn] = true
+				seenCountry[cc] = true
+				picked = append(picked, c)
+			}
+		}
+
+		// Pass 2: Fill any remaining slots with matching clusters.
+		for _, c := range all {
+			if len(picked) >= maxN {
+				break
+			}
+			cn := strings.ToLower(c.ConnectionName)
+			if want[strings.ToUpper(c.CountryCode)] && !pickedConn[cn] {
+				pickedConn[cn] = true
+				picked = append(picked, c)
 			}
 		}
 		if len(picked) > 0 {

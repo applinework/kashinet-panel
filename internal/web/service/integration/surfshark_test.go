@@ -127,3 +127,30 @@ func TestComputeServerScorePrioritizesLowPing(t *testing.T) {
 			computeServerScore(healthyDeep, false), computeServerScore(deadDeep, false))
 	}
 }
+
+func TestSelectBenchmarkCandidatesPrioritizesPrimaryHubs(t *testing.T) {
+	all := []SurfsharkCluster{
+		{CountryCode: "FR", ConnectionName: "fr-bod.prod.surfshark.com", Load: 10},
+		{CountryCode: "FR", ConnectionName: "fr-mrs.prod.surfshark.com", Load: 12},
+		{CountryCode: "IT", ConnectionName: "it-rom.prod.surfshark.com", Load: 14},
+		{CountryCode: "FR", ConnectionName: "fr-par.prod.surfshark.com", Load: 45},
+		{CountryCode: "NL", ConnectionName: "nl-ams.prod.surfshark.com", Load: 48},
+	}
+	picked := selectBenchmarkCandidates(all, SurfsharkBenchmarkRequest{
+		CountryCodes: []string{"FR", "NL", "IT"},
+		MaxServers:   3,
+	})
+	if len(picked) != 3 {
+		t.Fatalf("expected 3 picked servers, got %d", len(picked))
+	}
+	got := map[string]bool{}
+	for _, c := range picked {
+		got[c.ConnectionName] = true
+	}
+	if !got["nl-ams.prod.surfshark.com"] || !got["fr-par.prod.surfshark.com"] {
+		t.Fatalf("expected primary hubs nl-ams and fr-par to be selected, got %+v", picked)
+	}
+	if !got["it-rom.prod.surfshark.com"] {
+		t.Fatalf("expected 1 IT fallback cluster to be selected, got %+v", picked)
+	}
+}
