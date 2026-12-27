@@ -994,8 +994,9 @@ export default function SurfsharkModal({
                   <Space wrap>
                     <Button
                       icon={<PlusOutlined />}
+                      loading={addingSelected}
                       disabled={selectedNames.length === 0}
-                      onClick={() => handleAddSelected(false)}
+                      onClick={() => void handleAddSelected(false)}
                     >
                       {isFa
                         ? `افزودن ${selectedNames.length} کشور مجزا`
@@ -1004,8 +1005,9 @@ export default function SurfsharkModal({
                     <Button
                       type="primary"
                       icon={<ThunderboltOutlined />}
+                      loading={addingSelected}
                       disabled={selectedNames.length < 2}
-                      onClick={() => handleAddSelected(true)}
+                      onClick={() => void handleAddSelected(true)}
                     >
                       {isFa ? 'افزودن + بالانسر خودکار' : 'Add + Auto Balancer'}
                     </Button>
