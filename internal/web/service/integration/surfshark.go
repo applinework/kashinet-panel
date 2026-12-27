@@ -29,22 +29,26 @@ import (
 )
 
 const (
-	surfsharkDefaultAddress = "10.14.0.2/32"
-	surfsharkDefaultPort    = 51820
-	surfsharkDefaultMTU     = 1360
-	surfsharkDirectMTU      = 1400
-	surfsharkHybridMTU      = 1340
-	surfsharkCacheTTL       = 5 * time.Minute
-	surfsharkMaxBench       = 150
-	surfsharkDefaultBench   = 8
-	surfsharkBenchChunkSize = 4
+	surfsharkDefaultAddress           = "10.14.0.2/32"
+	surfsharkDefaultPort              = 51820
+	surfsharkDefaultMTU               = 1360
+	surfsharkDirectMTU                = 1400
+	surfsharkHybridMTU                = 1340
+	surfsharkCacheTTL                 = 5 * time.Minute
+	surfsharkMaxBench                 = 150
+	surfsharkDefaultBench             = 8
+	surfsharkBenchChunkSize           = 4
+	surfsharkEstPhoneOverheadTunneled = int64(95)
+	surfsharkEstPhoneOverheadDirect   = int64(75)
+	surfsharkYouTubeAdFreeTag         = "ss-yt-adfree"
 )
 
 var (
-	surfsharkDefaultDNS = []string{"162.252.172.57", "149.154.159.92"}
-	surfsharkAPIBase    = "https://api.surfshark.com"
-	surfsharkHTTPClient = &http.Client{Timeout: 15 * time.Second}
-	surfsharkTagSanitRe = regexp.MustCompile(`[^a-z0-9-]+`)
+	surfsharkYouTubeAdFreeCountries = []string{"AL", "MD", "BS", "KH", "MN", "MO"}
+	surfsharkDefaultDNS             = []string{"162.252.172.57", "149.154.159.92"}
+	surfsharkAPIBase                = "https://api.surfshark.com"
+	surfsharkHTTPClient             = &http.Client{Timeout: 15 * time.Second}
+	surfsharkTagSanitRe             = regexp.MustCompile(`[^a-z0-9-]+`)
 
 	surfsharkCacheMu   sync.Mutex
 	surfsharkCacheData []SurfsharkCluster
@@ -276,21 +280,43 @@ type SurfsharkService struct {
 	service.SettingService
 }
 
+// SurfsharkYouTubeAdFreeConfig stores Ad-Free YouTube routing state.
+type SurfsharkYouTubeAdFreeConfig struct {
+	Enabled        bool     `json:"enabled"`
+	Mode           string   `json:"mode"` // split | outbound_only
+	CountryCodes   []string `json:"countryCodes,omitempty"`
+	OutboundTag    string   `json:"outboundTag,omitempty"`
+	ActiveCluster  string   `json:"activeCluster,omitempty"`
+	ActiveLocation string   `json:"activeLocation,omitempty"`
+	ActivePingMs   int64    `json:"activePingMs,omitempty"`
+	ActiveMbps     float64  `json:"activeMbps,omitempty"`
+	UpdatedAt      int64    `json:"updatedAt,omitempty"`
+}
+
+// SurfsharkYouTubeAdFreeRequest configures Ad-Free YouTube outbound and split-routing.
+type SurfsharkYouTubeAdFreeRequest struct {
+	Enabled        bool     `json:"enabled"`
+	Mode           string   `json:"mode"`
+	ConnectionName string   `json:"connectionName"`
+	CountryCodes   []string `json:"countryCodes"`
+}
+
 // SurfsharkCredentials holds the stored Surfshark WireGuard identity and mode.
 type SurfsharkCredentials struct {
-	PrivateKey         string                    `json:"privateKey"`
-	PublicKey          string                    `json:"publicKey"`
-	Address            string                    `json:"address"`
-	DNS                []string                  `json:"dns"`
-	ConnectionMode     string                    `json:"connectionMode"` // tunneled | direct | hybrid
-	IranServerAddr     string                    `json:"iranServerAddr,omitempty"`
-	IranServers        []SurfsharkIranServer     `json:"iranServers,omitempty"`
-	ResolveDirectIP    bool                      `json:"resolveDirectIp"`
-	AutoRotate         SurfsharkAutoRotateConfig `json:"autoRotate"`
-	RecommendedMTU     int                       `json:"recommendedMtu"`
-	KernelTunSupported bool                      `json:"kernelTunSupported"`
-	HasKey             bool                      `json:"hasKey"`
-	UpdatedAt          int64                     `json:"updatedAt"`
+	PrivateKey         string                       `json:"privateKey"`
+	PublicKey          string                       `json:"publicKey"`
+	Address            string                       `json:"address"`
+	DNS                []string                     `json:"dns"`
+	ConnectionMode     string                       `json:"connectionMode"` // tunneled | direct | hybrid
+	IranServerAddr     string                       `json:"iranServerAddr,omitempty"`
+	IranServers        []SurfsharkIranServer        `json:"iranServers,omitempty"`
+	ResolveDirectIP    bool                         `json:"resolveDirectIp"`
+	AutoRotate         SurfsharkAutoRotateConfig    `json:"autoRotate"`
+	YouTubeAdFree      SurfsharkYouTubeAdFreeConfig `json:"youtubeAdFree"`
+	RecommendedMTU     int                          `json:"recommendedMtu"`
+	KernelTunSupported bool                         `json:"kernelTunSupported"`
+	HasKey             bool                         `json:"hasKey"`
+	UpdatedAt          int64                        `json:"updatedAt"`
 }
 
 // SurfsharkCluster represents a single WireGuard cluster from Surfshark's public API.
@@ -325,25 +351,27 @@ type SurfsharkBenchmarkRequest struct {
 
 // SurfsharkServerBenchResult stores multi-packet probe outcomes for one cluster.
 type SurfsharkServerBenchResult struct {
-	ConnectionName  string  `json:"connectionName"`
-	Country         string  `json:"country"`
-	CountryCode     string  `json:"countryCode"`
-	Location        string  `json:"location"`
-	PubKey          string  `json:"pubKey"`
-	ResolvedIP      string  `json:"resolvedIp,omitempty"`
-	Load            int     `json:"load"`
-	MTU             int     `json:"mtu"`
-	Success         bool    `json:"success"`
-	PingMs          int64   `json:"pingMs"`
-	IranPingMs      int64   `json:"iranPingMs,omitempty"`
-	JitterMs        int64   `json:"jitterMs"`
-	Packet4KMs      int64   `json:"packet4kMs"`
-	Packet64KMs     int64   `json:"packet64kMs"`
-	FragmentationOK bool    `json:"fragmentationOk"`
-	DownloadMbps    float64 `json:"downloadMbps"`
-	Score           float64 `json:"score"`
-	Error           string  `json:"error,omitempty"`
-	DeepProbed      bool    `json:"-"`
+	ConnectionName       string  `json:"connectionName"`
+	Country              string  `json:"country"`
+	CountryCode          string  `json:"countryCode"`
+	Location             string  `json:"location"`
+	PubKey               string  `json:"pubKey"`
+	ResolvedIP           string  `json:"resolvedIp,omitempty"`
+	Load                 int     `json:"load"`
+	MTU                  int     `json:"mtu"`
+	Success              bool    `json:"success"`
+	PingMs               int64   `json:"pingMs"`
+	IranPingMs           int64   `json:"iranPingMs,omitempty"`
+	EstimatedPhonePingMs int64   `json:"estimatedPhonePingMs"`
+	ZeroJitter           bool    `json:"zeroJitter"`
+	JitterMs             int64   `json:"jitterMs"`
+	Packet4KMs           int64   `json:"packet4kMs"`
+	Packet64KMs          int64   `json:"packet64kMs"`
+	FragmentationOK      bool    `json:"fragmentationOk"`
+	DownloadMbps         float64 `json:"downloadMbps"`
+	Score                float64 `json:"score"`
+	Error                string  `json:"error,omitempty"`
+	DeepProbed           bool    `json:"-"`
 }
 
 // SurfsharkMTUBenchResult stores packet health and speed for one MTU value.
@@ -520,6 +548,7 @@ func (s *SurfsharkService) ParseAndSaveCredentialsWithOpts(input string, mode st
 		creds.IranServerAddr = prev.IranServerAddr
 		creds.IranServers = prev.IranServers
 		creds.AutoRotate = prev.AutoRotate
+		creds.YouTubeAdFree = prev.YouTubeAdFree
 		creds.ResolveDirectIP = prev.ResolveDirectIP
 	}
 	if resolveDirectIP != nil {
@@ -686,6 +715,9 @@ func (s *SurfsharkService) RunAutoRotate() (*SurfsharkAutoRotateConfig, error) {
 			bestPing = sr.PingMs
 		}
 		if len(winners) >= 2 && bestPing > 0 && sr.PingMs > max(bestPing*2, bestPing+35) {
+			continue
+		}
+		if len(winners) >= 1 && sr.JitterMs > 45 {
 			continue
 		}
 		winners = append(winners, sr)
@@ -1302,6 +1334,19 @@ func selectBenchmarkCandidates(all []SurfsharkCluster, req SurfsharkBenchmarkReq
 	return picked
 }
 
+func estimatePhonePingMs(r SurfsharkServerBenchResult, mode string) int64 {
+	if !r.Success || r.PingMs <= 0 {
+		return 0
+	}
+	if r.IranPingMs > 0 {
+		return r.IranPingMs + 35
+	}
+	if strings.EqualFold(strings.TrimSpace(mode), "direct") {
+		return r.PingMs + surfsharkEstPhoneOverheadDirect
+	}
+	return r.PingMs + surfsharkEstPhoneOverheadTunneled
+}
+
 func computeServerScore(r SurfsharkServerBenchResult, hasIranTarget bool) float64 {
 	if !r.Success {
 		return 0
@@ -1332,8 +1377,10 @@ func computeServerScore(r SurfsharkServerBenchResult, hasIranTarget bool) float6
 	if r.Load > 0 {
 		score += math.Max(0, 5.0-float64(r.Load)/20.0)
 	}
-	if r.JitterMs > 60 {
-		score -= math.Min(8.0, float64(r.JitterMs-60)/15.0)
+	if r.JitterMs <= 15 {
+		score += 4.0
+	} else if r.JitterMs > 25 {
+		score -= math.Min(22.0, float64(r.JitterMs-25)*0.45)
 	}
 	if r.Packet64KMs > 150 {
 		score -= math.Min(15.0, float64(r.Packet64KMs-150)/18.0)
@@ -1641,6 +1688,8 @@ func (s *SurfsharkService) RunBenchmark(req SurfsharkBenchmarkRequest) (*Surfsha
 							if hasIranTarget {
 								res.IranPingMs = measureIranRTT(client, iranAddr)
 							}
+							res.EstimatedPhonePingMs = estimatePhonePingMs(res, mode)
+							res.ZeroJitter = res.JitterMs <= 25
 							res.Score = computeServerScore(res, hasIranTarget)
 						}
 					} else {
@@ -1661,6 +1710,8 @@ func (s *SurfsharkService) RunBenchmark(req SurfsharkBenchmarkRequest) (*Surfsha
 							if hasIranTarget {
 								res.IranPingMs = measureIranRTT(client, iranAddr)
 							}
+							res.EstimatedPhonePingMs = estimatePhonePingMs(res, mode)
+							res.ZeroJitter = res.JitterMs <= 25
 							res.Score = computeServerScore(res, hasIranTarget)
 						}
 					}
@@ -1731,6 +1782,8 @@ func (s *SurfsharkService) RunBenchmark(req SurfsharkBenchmarkRequest) (*Surfsha
 							serverResults[idx].FragmentationOK = fragOK
 							serverResults[idx].DownloadMbps = mbps
 							serverResults[idx].DeepProbed = true
+							serverResults[idx].EstimatedPhonePingMs = estimatePhonePingMs(serverResults[idx], mode)
+							serverResults[idx].ZeroJitter = serverResults[idx].JitterMs <= 25
 							serverResults[idx].Score = computeServerScore(serverResults[idx], hasIranTarget)
 						} else {
 							serverResults[idx].Success = false
@@ -2246,12 +2299,17 @@ func (s *SurfsharkService) SetupPerUserSmartRouting(req SurfsharkPerUserRequest)
 
 	var apiRules []any
 	var blockRules []any
+	var ytRules []any
 	var geoipPrivateRules []any
 	var otherRules []any
 	for _, er := range existingRules {
 		m, ok := er.(map[string]any)
 		if !ok {
 			otherRules = append(otherRules, er)
+			continue
+		}
+		if outStr, _ := m["outboundTag"].(string); outStr == surfsharkYouTubeAdFreeTag {
+			ytRules = append(ytRules, er)
 			continue
 		}
 		if tags, ok := m["inboundTag"].([]any); ok && len(tags) == 1 {
@@ -2312,6 +2370,11 @@ func (s *SurfsharkService) SetupPerUserSmartRouting(req SurfsharkPerUserRequest)
 		"ip":          []string{"10.0.0.0/8", "127.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"},
 		"outboundTag": "blocked",
 	})
+	if len(ytRules) > 0 {
+		if _, ok := outIndexByTag[surfsharkYouTubeAdFreeTag]; ok {
+			filtered = append(filtered, ytRules...)
+		}
+	}
 	for _, r := range routes {
 		filtered = append(filtered, r)
 	}
@@ -2406,4 +2469,230 @@ func (s *SurfsharkService) SetupPerUserSmartRouting(req SurfsharkPerUserRequest)
 		}
 	}
 	return result, nil
+}
+
+// SetupYouTubeAdFree manages the dedicated Ad-Free YouTube Surfshark outbound
+// (tag "ss-yt-adfree", isolated from "surfshark-" auto-balancers and pruning)
+// and optional geosite:youtube split-routing rule.
+func (s *SurfsharkService) SetupYouTubeAdFree(req SurfsharkYouTubeAdFreeRequest) (*SurfsharkYouTubeAdFreeConfig, error) {
+	creds, err := s.GetData()
+	if err != nil {
+		return nil, err
+	}
+	tpl, err := s.GetXrayConfigTemplate()
+	if err != nil {
+		return nil, err
+	}
+	var cfg map[string]any
+	if err := json.Unmarshal([]byte(tpl), &cfg); err != nil {
+		return nil, fmt.Errorf("invalid xray template: %w", err)
+	}
+	rawOutbounds, _ := cfg["outbounds"].([]any)
+	routing, _ := cfg["routing"].(map[string]any)
+	if routing == nil {
+		routing = map[string]any{}
+		cfg["routing"] = routing
+	}
+	existingRules, _ := routing["rules"].([]any)
+
+	removeYTRules := func(rules []any) []any {
+		out := make([]any, 0, len(rules))
+		for _, er := range rules {
+			if m, ok := er.(map[string]any); ok {
+				if ot, _ := m["outboundTag"].(string); ot == surfsharkYouTubeAdFreeTag {
+					continue
+				}
+			}
+			out = append(out, er)
+		}
+		return out
+	}
+
+	if !req.Enabled {
+		pruned := make([]any, 0, len(rawOutbounds))
+		for _, ro := range rawOutbounds {
+			if m, ok := ro.(map[string]any); ok {
+				if t, _ := m["tag"].(string); t == surfsharkYouTubeAdFreeTag {
+					continue
+				}
+			}
+			pruned = append(pruned, ro)
+		}
+		cfg["outbounds"] = pruned
+		routing["rules"] = removeYTRules(existingRules)
+		updatedTpl, mErr := json.MarshalIndent(cfg, "", "  ")
+		if mErr != nil {
+			return nil, mErr
+		}
+		if err := s.SaveXrayConfigTemplate(string(updatedTpl)); err != nil {
+			return nil, err
+		}
+		creds.YouTubeAdFree.Enabled = false
+		creds.YouTubeAdFree.UpdatedAt = time.Now().Unix()
+		if raw, rErr := json.Marshal(creds); rErr == nil {
+			_ = s.SetSurfshark(string(raw))
+		}
+		xraySvc := &service.XrayService{}
+		if err := xraySvc.RestartXray(false); err != nil {
+			xraySvc.SetToNeedRestart()
+		}
+		return &creds.YouTubeAdFree, nil
+	}
+
+	if !creds.HasKey {
+		return nil, common.NewError("Please save your Surfshark WireGuard PrivateKey first")
+	}
+	mode := strings.ToLower(strings.TrimSpace(req.Mode))
+	if mode != "outbound_only" {
+		mode = "split"
+	}
+	codes := req.CountryCodes
+	if len(codes) == 0 {
+		codes = slices.Clone(surfsharkYouTubeAdFreeCountries)
+	}
+
+	var winner SurfsharkCluster
+	var winPing int64
+	var winMbps float64
+	if cn := strings.TrimSpace(req.ConnectionName); cn != "" {
+		clusters, cErr := s.GetClusters(false)
+		if cErr != nil {
+			return nil, cErr
+		}
+		found := false
+		for _, cl := range clusters {
+			if strings.EqualFold(cl.ConnectionName, cn) {
+				winner = cl
+				found = true
+				break
+			}
+		}
+		if !found {
+			return nil, common.NewErrorf("Surfshark cluster %q not found", cn)
+		}
+		if creds.ResolveDirectIP {
+			ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+			if ip, dErr := ResolveSurfsharkHostIP(ctx, winner.ConnectionName); dErr == nil && ip != "" {
+				winner.ResolvedIP = ip
+			}
+			cancel()
+		}
+	} else {
+		bench, bErr := s.RunBenchmark(SurfsharkBenchmarkRequest{
+			CountryCodes:   codes,
+			MaxServers:     max(2, len(codes)),
+			SkipMTUSweep:   true,
+			ConnectionMode: creds.ConnectionMode,
+		})
+		if bErr != nil {
+			return nil, bErr
+		}
+		if bench == nil || bench.BestServer == nil || !bench.BestServer.Success {
+			return nil, common.NewError("no reachable Ad-Free YouTube Surfshark server found")
+		}
+		b := bench.BestServer
+		winner = SurfsharkCluster{
+			ConnectionName: b.ConnectionName,
+			Country:        b.Country,
+			CountryCode:    b.CountryCode,
+			Location:       b.Location,
+			PubKey:         b.PubKey,
+			ResolvedIP:     b.ResolvedIP,
+			Load:           b.Load,
+		}
+		winPing = b.PingMs
+		winMbps = b.DownloadMbps
+	}
+
+	mtu := creds.RecommendedMTU
+	if mtu < 1280 || mtu > 1400 {
+		mtu = defaultMTUForMode(creds.ConnectionMode)
+	}
+	if creds.ConnectionMode == "tunneled" && mtu > surfsharkDefaultMTU {
+		mtu = surfsharkDefaultMTU
+	}
+	ytOb := BuildWireGuardOutbound(creds, winner, surfsharkYouTubeAdFreeTag, mtu, 25, false)
+
+	replaced := false
+	for i, ro := range rawOutbounds {
+		if m, ok := ro.(map[string]any); ok {
+			if t, _ := m["tag"].(string); t == surfsharkYouTubeAdFreeTag {
+				rawOutbounds[i] = ytOb
+				replaced = true
+				break
+			}
+		}
+	}
+	if !replaced {
+		rawOutbounds = append(rawOutbounds, ytOb)
+	}
+	cfg["outbounds"] = rawOutbounds
+
+	cleanedRules := removeYTRules(existingRules)
+	if mode == "split" {
+		ytRule := map[string]any{
+			"type":        "field",
+			"domain":      []string{"geosite:youtube"},
+			"outboundTag": surfsharkYouTubeAdFreeTag,
+		}
+		insertAt := len(cleanedRules)
+		for i, er := range cleanedRules {
+			m, ok := er.(map[string]any)
+			if !ok {
+				continue
+			}
+			bt, _ := m["balancerTag"].(string)
+			ot, _ := m["outboundTag"].(string)
+			if bt == "surfshark-auto" || strings.HasPrefix(ot, "surfshark-") {
+				insertAt = i
+				break
+			}
+			if ot == "blocked" {
+				if ips, ok := m["ip"].([]any); ok {
+					for _, v := range ips {
+						if vs, _ := v.(string); strings.EqualFold(vs, "geoip:private") {
+							insertAt = i
+							break
+						}
+					}
+					if insertAt == i {
+						break
+					}
+				}
+			}
+		}
+		next := make([]any, 0, len(cleanedRules)+1)
+		next = append(next, cleanedRules[:insertAt]...)
+		next = append(next, ytRule)
+		next = append(next, cleanedRules[insertAt:]...)
+		cleanedRules = next
+	}
+	routing["rules"] = cleanedRules
+
+	updatedTpl, err := json.MarshalIndent(cfg, "", "  ")
+	if err != nil {
+		return nil, err
+	}
+	if err := s.SaveXrayConfigTemplate(string(updatedTpl)); err != nil {
+		return nil, err
+	}
+	creds.YouTubeAdFree = SurfsharkYouTubeAdFreeConfig{
+		Enabled:        true,
+		Mode:           mode,
+		CountryCodes:   codes,
+		OutboundTag:    surfsharkYouTubeAdFreeTag,
+		ActiveCluster:  winner.ConnectionName,
+		ActiveLocation: strings.TrimSpace(fmt.Sprintf("%s - %s", winner.CountryCode, winner.Location)),
+		ActivePingMs:   winPing,
+		ActiveMbps:     winMbps,
+		UpdatedAt:      time.Now().Unix(),
+	}
+	if raw, rErr := json.Marshal(creds); rErr == nil {
+		_ = s.SetSurfshark(string(raw))
+	}
+	xraySvc := &service.XrayService{}
+	if err := xraySvc.RestartXray(false); err != nil {
+		xraySvc.SetToNeedRestart()
+	}
+	return &creds.YouTubeAdFree, nil
 }

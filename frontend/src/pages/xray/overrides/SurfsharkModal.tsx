@@ -95,6 +95,20 @@ interface SurfsharkAutoRotateConfig {
   lastRotateTags?: string[];
 }
 
+interface SurfsharkYouTubeAdFreeConfig {
+  enabled: boolean;
+  mode: 'split' | 'outbound_only';
+  countryCodes?: string[];
+  outboundTag?: string;
+  activeCluster?: string;
+  activeLocation?: string;
+  activePingMs?: number;
+  activeMbps?: number;
+  updatedAt?: number;
+}
+
+const AD_FREE_YT_CODES = ['AL', 'MD', 'BS', 'KH', 'MN', 'MO'];
+
 interface SurfsharkData {
   privateKey?: string;
   publicKey?: string;
@@ -105,6 +119,7 @@ interface SurfsharkData {
   iranServers?: SurfsharkIranServer[];
   resolveDirectIp?: boolean;
   autoRotate?: SurfsharkAutoRotateConfig;
+  youtubeAdFree?: SurfsharkYouTubeAdFreeConfig;
   recommendedMtu?: number;
   kernelTunSupported?: boolean;
   hasKey?: boolean;
@@ -136,6 +151,8 @@ interface ServerBenchResult {
   success: boolean;
   pingMs: number;
   iranPingMs?: number;
+  estimatedPhonePingMs?: number;
+  zeroJitter?: boolean;
   jitterMs: number;
   packet4kMs: number;
   packet64kMs: number;
@@ -228,6 +245,20 @@ export default function SurfsharkModal({
   const [benchLoading, setBenchLoading] = useState(false);
   const [benchResult, setBenchResult] = useState<BenchmarkResponse | null>(null);
 
+  const [phoneOverheadOffset, setPhoneOverheadOffset] = useState<number>(95);
+  const [minPhonePing, setMinPhonePing] = useState<number>(60);
+  const [maxPhonePing, setMaxPhonePing] = useState<number>(190);
+  const [maxJitterMs, setMaxJitterMs] = useState<number>(25);
+  const [minSpeedMbps, setMinSpeedMbps] = useState<number>(20);
+  const [onlyPhoneQualified, setOnlyPhoneQualified] = useState<boolean>(false);
+
+  const [ytMode, setYtMode] = useState<'split' | 'outbound_only'>('split');
+  const [ytCountries, setYtCountries] = useState<string[]>(['AL', 'MD']);
+  const [ytCluster, setYtCluster] = useState<string>('');
+  const [ytLoading, setYtLoading] = useState<boolean>(false);
+  const [ytBenchLoading, setYtBenchLoading] = useState<boolean>(false);
+  const [ytBenchResults, setYtBenchResults] = useState<ServerBenchResult[]>([]);
+
   const [inbounds, setInbounds] = useState<InboundOption[]>([]);
   const [perUserMode, setPerUserMode] = useState<'clean_single' | 'single_port' | 'clone' | 'bind'>('clean_single');
   const [baseInboundId, setBaseInboundId] = useState<number | undefined>(undefined);
@@ -290,6 +321,12 @@ export default function SurfsharkModal({
           lastRotateSummary: d.autoRotate.lastRotateSummary,
           lastRotateTags: d.autoRotate.lastRotateTags,
         });
+      }
+      if (d.youtubeAdFree) {
+        setYtMode(d.youtubeAdFree.mode || 'split');
+        if (Array.isArray(d.youtubeAdFree.countryCodes) && d.youtubeAdFree.countryCodes.length > 0) {
+          setYtCountries(d.youtubeAdFree.countryCodes);
+        }
       }
       if (d.kernelTunSupported === false) {
         setUseKernelTun(false);
@@ -591,6 +628,153 @@ export default function SurfsharkModal({
     );
   };
 
+  const getEstPhonePing = useCallback(
+    (r: ServerBenchResult): number => {
+      if (!r.success) return 0;
+      if (r.iranPingMs && r.iranPingMs > 0) return r.iranPingMs + 35;
+      return r.pingMs + phoneOverheadOffset;
+    },
+    [phoneOverheadOffset],
+  );
+
+  const qualifiedPhoneServers = useMemo(() => {
+    if (!benchResult?.serverResults) return [];
+    return benchResult.serverResults
+      .filter((s) => {
+        if (!s.success || !s.fragmentationOk) return false;
+        const est = getEstPhonePing(s);
+        return (
+          est >= minPhonePing &&
+          est <= maxPhonePing &&
+          s.jitterMs <= maxJitterMs &&
+          s.downloadMbps >= minSpeedMbps
+        );
+      })
+      .sort((a, b) => a.jitterMs - b.jitterMs || b.score - a.score);
+  }, [benchResult, getEstPhonePing, minPhonePing, maxPhonePing, maxJitterMs, minSpeedMbps]);
+
+  const displayedBenchResults = useMemo(() => {
+    if (!benchResult?.serverResults) return [];
+    return onlyPhoneQualified ? qualifiedPhoneServers : benchResult.serverResults;
+  }, [benchResult, onlyPhoneQualified, qualifiedPhoneServers]);
+
+  const handleApplyPhoneQualified = () => {
+    if (!benchResult || !data?.privateKey || qualifiedPhoneServers.length === 0) return;
+    const count = Math.max(1, Math.min(balancerTopN, qualifiedPhoneServers.length));
+    const chosen = qualifiedPhoneServers.slice(0, count);
+    const obs = chosen.map((s) => ({
+      tag: sanitizeTag(s.connectionName),
+      protocol: 'wireguard',
+      targetStrategy: 'ForceIPv4',
+      streamSettings: { sockopt: { domainStrategy: 'UseIPv4' } },
+      settings: {
+        secretKey: data.privateKey || '',
+        address: [data.address || '10.14.0.2/32'],
+        mtu: benchResult.recommendedMtu || mtu,
+        noKernelTun: !(useKernelTun && data.kernelTunSupported !== false),
+        peers: [
+          {
+            endpoint: `${resolveDirectIp && s.resolvedIp ? s.resolvedIp : s.connectionName}:51820`,
+            publicKey: s.pubKey,
+            allowedIPs: ['0.0.0.0/0'],
+            keepAlive,
+          },
+        ],
+      },
+    }));
+    if (onAddMultipleWithBalancer) {
+      onAddMultipleWithBalancer({
+        outbounds: obs,
+        balancerTag: 'surfshark-auto',
+        createBalancer: obs.length > 1,
+      });
+    } else {
+      obs.forEach((ob) => onAddOutbound(ob));
+    }
+    messageApi.success(
+      isFa
+        ? `${obs.length} سرور بدون پرش (${minPhonePing}–${maxPhonePing}ms) با MTU ${benchResult.recommendedMtu} اعمال شدند`
+        : `Applied ${obs.length} zero-jitter servers (${minPhonePing}–${maxPhonePing}ms)`,
+    );
+  };
+
+  const handleSetupYouTubeAdFree = async (enabled: boolean, clusterOverride?: string) => {
+    if (enabled && !data?.hasKey) {
+      messageApi.warning(
+        isFa ? 'ابتدا در تب اول کلید سورف‌شارک را ذخیره کنید' : 'Save your Surfshark key first',
+      );
+      setActiveTab('account');
+      return;
+    }
+    setYtLoading(true);
+    try {
+      const res = await HttpUtil.post(
+        '/panel/api/xray/surfshark/youtubeAdFree',
+        {
+          enabled,
+          mode: ytMode,
+          countryCodes: ytCountries.length > 0 ? ytCountries : AD_FREE_YT_CODES,
+          connectionName: clusterOverride ?? ytCluster,
+        },
+        JSON_OPTS,
+      );
+      if (res?.success && res.obj) {
+        const yt = res.obj as SurfsharkYouTubeAdFreeConfig;
+        setData((prev) => (prev ? { ...prev, youtubeAdFree: yt } : prev));
+        messageApi.success(
+          enabled
+            ? isFa
+              ? `یوتیوب بدون تبلیغ فعال شد (${yt.activeLocation || yt.activeCluster || 'OK'})`
+              : `Ad-Free YouTube enabled (${yt.activeLocation || yt.activeCluster || 'OK'})`
+            : isFa
+              ? 'یوتیوب بدون تبلیغ غیرفعال شد'
+              : 'Ad-Free YouTube disabled',
+        );
+        onRefreshXrayData?.();
+      } else {
+        messageApi.error(res?.msg || 'Ad-Free YouTube setup failed');
+      }
+    } finally {
+      setYtLoading(false);
+    }
+  };
+
+  const handleBenchYouTubeAdFree = async () => {
+    if (!data?.hasKey) {
+      messageApi.warning(
+        isFa ? 'ابتدا در تب اول کلید سورف‌شارک را ذخیره کنید' : 'Save your Surfshark key first',
+      );
+      setActiveTab('account');
+      return;
+    }
+    setYtBenchLoading(true);
+    try {
+      const codes = ytCountries.length > 0 ? ytCountries : AD_FREE_YT_CODES;
+      const res = await HttpUtil.post(
+        '/panel/api/xray/surfshark/benchmark',
+        {
+          countryCodes: codes,
+          maxServers: Math.max(4, codes.length),
+          skipMtuSweep: true,
+          connectionMode: mode,
+          resolveDirectIp,
+        },
+        JSON_OPTS,
+      );
+      if (res?.success && res.obj) {
+        const br = res.obj as BenchmarkResponse;
+        setYtBenchResults(br.serverResults || []);
+        messageApi.success(
+          isFa ? 'بنچمارک کشورهای بدون تبلیغ انجام شد' : 'Ad-Free YouTube benchmark complete',
+        );
+      } else {
+        messageApi.error(res?.msg || 'Benchmark failed');
+      }
+    } finally {
+      setYtBenchLoading(false);
+    }
+  };
+
   const handleSelectAllUniqueCountries = () => {
     const seen = new Set<string>();
     const names: string[] = [];
@@ -811,6 +995,13 @@ export default function SurfsharkModal({
           {resolveDirectIp && (
             <Tag color="gold">
               {isFa ? 'حالت ایران: آی‌پی مستقیم DoH' : 'Iran DoH Direct IP'}
+            </Tag>
+          )}
+          {data?.youtubeAdFree?.enabled && (
+            <Tag color="red">
+              {isFa
+                ? `یوتیوب بدون تبلیغ: ${data.youtubeAdFree.activeLocation || 'فعال'}`
+                : `YT Ad-Free: ${data.youtubeAdFree.activeLocation || 'Active'}`}
             </Tag>
           )}
         </Space>
@@ -1177,16 +1368,93 @@ export default function SurfsharkModal({
                       </Col>
                     </Row>
 
+                    <Card
+                      size="small"
+                      title={
+                        isFa
+                          ? 'فیلتر هوشمند پینگ گوشی (۶۰ تا ۱۹۰ms) + بدون پرش پینگ + سرعت بالا'
+                          : 'Smart Phone Ping (60–190ms) + Zero-Jitter + High-Speed Selector'
+                      }
+                    >
+                      <Space wrap size={[10, 8]}>
+                        <InputNumber
+                          min={20}
+                          max={300}
+                          value={minPhonePing}
+                          onChange={(v) => setMinPhonePing(v ?? 60)}
+                          addonBefore={isFa ? 'از (ms)' : 'Min'}
+                          style={{ width: 120 }}
+                        />
+                        <InputNumber
+                          min={50}
+                          max={500}
+                          value={maxPhonePing}
+                          onChange={(v) => setMaxPhonePing(v ?? 190)}
+                          addonBefore={isFa ? 'تا (ms)' : 'Max'}
+                          style={{ width: 120 }}
+                        />
+                        <InputNumber
+                          min={5}
+                          max={200}
+                          value={maxJitterMs}
+                          onChange={(v) => setMaxJitterMs(v ?? 25)}
+                          addonBefore={isFa ? 'پرش ≤' : 'Jitter ≤'}
+                          style={{ width: 125 }}
+                        />
+                        <InputNumber
+                          min={1}
+                          max={500}
+                          value={minSpeedMbps}
+                          onChange={(v) => setMinSpeedMbps(v ?? 20)}
+                          addonBefore="Mbps ≥"
+                          style={{ width: 125 }}
+                        />
+                        <InputNumber
+                          min={0}
+                          max={250}
+                          value={phoneOverheadOffset}
+                          onChange={(v) => setPhoneOverheadOffset(v ?? 95)}
+                          addonBefore={isFa ? 'افست ایران' : 'Offset'}
+                          style={{ width: 135 }}
+                        />
+                        <Space>
+                          <Switch checked={onlyPhoneQualified} onChange={setOnlyPhoneQualified} />
+                          <Text type="secondary">
+                            {isFa ? 'فقط تاییدشده‌ها' : 'Qualified only'}
+                          </Text>
+                        </Space>
+                        <Button
+                          type="primary"
+                          icon={<ThunderboltOutlined />}
+                          disabled={qualifiedPhoneServers.length === 0}
+                          onClick={handleApplyPhoneQualified}
+                        >
+                          {isFa
+                            ? `اعمال سرورهای بدون پرش (${qualifiedPhoneServers.length})`
+                            : `Apply Zero-Jitter (${qualifiedPhoneServers.length})`}
+                        </Button>
+                      </Space>
+                    </Card>
+
                     <Table<ServerBenchResult>
                       size="small"
                       rowKey="connectionName"
                       pagination={false}
-                      dataSource={benchResult.serverResults}
+                      dataSource={displayedBenchResults}
                       columns={[
                         {
                           title: isFa ? 'سرور' : 'Server',
                           render: (_: unknown, r: ServerBenchResult) =>
                             `${countryFlag(r.countryCode)} ${r.country} - ${r.location}`,
+                        },
+                        {
+                          title: isFa ? 'پینگ گوشی' : 'Phone Ping',
+                          render: (_: unknown, r: ServerBenchResult) => {
+                            const est = getEstPhonePing(r);
+                            if (!est) return <Text type="secondary">-</Text>;
+                            const ok = est >= minPhonePing && est <= maxPhonePing;
+                            return <Tag color={ok ? 'green' : 'default'}>{est} ms</Tag>;
+                          },
                         },
                         {
                           title: isFa ? 'پینگ ایران' : 'Iran Ping',
@@ -1200,7 +1468,15 @@ export default function SurfsharkModal({
                             ),
                         },
                         { title: '64B Ping', dataIndex: 'pingMs', render: (v: number) => `${v} ms` },
-                        { title: 'Jitter', dataIndex: 'jitterMs', render: (v: number) => `${v} ms` },
+                        {
+                          title: isFa ? 'پرش پینگ' : 'Jitter',
+                          dataIndex: 'jitterMs',
+                          render: (v: number) => (
+                            <Tag color={v <= 15 ? 'green' : v <= 25 ? 'cyan' : 'red'}>
+                              {v} ms {v <= 15 ? (isFa ? 'بدون پرش' : 'Stable') : v <= 25 ? (isFa ? 'پایدار' : 'OK') : isFa ? 'پرش‌دار' : 'Spiky'}
+                            </Tag>
+                          ),
+                        },
                         { title: '4KB', dataIndex: 'packet4kMs', render: (v: number) => (v ? `${v} ms` : '-') },
                         {
                           title: '64KB',
@@ -1503,6 +1779,161 @@ export default function SurfsharkModal({
                     </Space>
                   </Space>
                 </Card>
+              </Space>
+            ),
+          },
+          {
+            key: 'yt-adfree',
+            label: isFa ? '۶. یوتیوب بدون تبلیغ' : '6. Ad-Free YouTube',
+            children: (
+              <Space direction="vertical" style={{ width: '100%' }} size="middle">
+                <Alert
+                  type="info"
+                  showIcon
+                  message={
+                    isFa
+                      ? 'یوتیوب در کشورهای آلبانی (AL)، مولداوی (MD)، باهاما (BS)، کامبوج (KH)، مغولستان (MN) و ماکائو (MO) هیچ تبلیغی پخش نمی‌کند. با حالت تفکیک هوشمند، فقط ترافیک یوتیوب از این لوکیشن‌ها رد می‌شود و اینستاگرام/تلگرام روی سرور اصلی و پرسرعت باقی می‌مانند.'
+                      : 'YouTube serves zero video ads in Albania (AL), Moldova (MD), Bahamas (BS), Cambodia (KH), Mongolia (MN), and Macau (MO). Split-routing sends only geosite:youtube there while keeping all other traffic on your primary fast server.'
+                  }
+                />
+
+                {data?.youtubeAdFree?.enabled && (
+                  <Alert
+                    type="success"
+                    showIcon
+                    message={
+                      isFa
+                        ? `فعال: ${data.youtubeAdFree.activeLocation || data.youtubeAdFree.activeCluster} (${data.youtubeAdFree.mode === 'split' ? 'تفکیک هوشمند geosite:youtube' : 'اوت‌باند مجزا ss-yt-adfree'})`
+                        : `Active: ${data.youtubeAdFree.activeLocation || data.youtubeAdFree.activeCluster} (${data.youtubeAdFree.mode})`
+                    }
+                  />
+                )}
+
+                <Radio.Group value={ytMode} onChange={(e) => setYtMode(e.target.value)}>
+                  <Radio.Button value="split">
+                    {isFa
+                      ? 'تفکیک هوشمند خودکار (فقط یوتیوب بدون تبلیغ)'
+                      : 'Auto Split-Route (geosite:youtube)'}
+                  </Radio.Button>
+                  <Radio.Button value="outbound_only">
+                    {isFa
+                      ? 'فقط ساخت اوت‌باند مجزا (ss-yt-adfree)'
+                      : 'Dedicated Outbound Only (ss-yt-adfree)'}
+                  </Radio.Button>
+                </Radio.Group>
+
+                <Row gutter={[12, 10]}>
+                  <Col xs={24} md={12}>
+                    <Select
+                      mode="multiple"
+                      style={{ width: '100%' }}
+                      value={ytCountries}
+                      onChange={setYtCountries}
+                      placeholder={isFa ? 'کشورهای بدون تبلیغ' : 'Ad-Free Countries'}
+                      options={AD_FREE_YT_CODES.map((code) => {
+                        const match = clusters.find((c) => c.countryCode === code);
+                        return {
+                          value: code,
+                          label: `${countryFlag(code)} ${match?.country || code} (${code})`,
+                        };
+                      })}
+                    />
+                  </Col>
+                  <Col xs={24} md={12}>
+                    <Select
+                      allowClear
+                      style={{ width: '100%' }}
+                      value={ytCluster || undefined}
+                      onChange={(v) => setYtCluster(v || '')}
+                      placeholder={
+                        isFa
+                          ? 'انتخاب خودکار سریع‌ترین سرور (پیشنهادی)'
+                          : 'Auto-pick fastest cluster (Recommended)'
+                      }
+                      options={clusters
+                        .filter((c) => AD_FREE_YT_CODES.includes(c.countryCode))
+                        .map((c) => ({
+                          value: c.connectionName,
+                          label: `${countryFlag(c.countryCode)} ${c.country} - ${c.location} (${c.load}%)`,
+                        }))}
+                    />
+                  </Col>
+                </Row>
+
+                <Space wrap>
+                  <Button
+                    type="primary"
+                    icon={<ThunderboltOutlined />}
+                    loading={ytLoading}
+                    onClick={() => void handleSetupYouTubeAdFree(true)}
+                  >
+                    {isFa
+                      ? 'تست سرعت و فعال‌سازی یوتیوب بدون تبلیغ'
+                      : 'Enable Ad-Free YouTube'}
+                  </Button>
+                  <Button
+                    icon={<RadarChartOutlined />}
+                    loading={ytBenchLoading}
+                    onClick={() => void handleBenchYouTubeAdFree()}
+                  >
+                    {isFa ? 'بنچمارک کشورهای بدون تبلیغ' : 'Benchmark Ad-Free Countries'}
+                  </Button>
+                  {data?.youtubeAdFree?.enabled && (
+                    <Button
+                      danger
+                      icon={<DeleteOutlined />}
+                      loading={ytLoading}
+                      onClick={() => void handleSetupYouTubeAdFree(false)}
+                    >
+                      {isFa ? 'غیرفعال‌سازی' : 'Disable'}
+                    </Button>
+                  )}
+                </Space>
+
+                {ytBenchResults.length > 0 && (
+                  <Table<ServerBenchResult>
+                    size="small"
+                    rowKey="connectionName"
+                    pagination={false}
+                    dataSource={ytBenchResults}
+                    columns={[
+                      {
+                        title: isFa ? 'کشور / شهر' : 'Location',
+                        render: (_: unknown, r: ServerBenchResult) =>
+                          `${countryFlag(r.countryCode)} ${r.country} - ${r.location}`,
+                      },
+                      {
+                        title: 'Ping',
+                        dataIndex: 'pingMs',
+                        render: (v: number) => (v > 0 ? `${v} ms` : '-'),
+                      },
+                      {
+                        title: 'Jitter',
+                        dataIndex: 'jitterMs',
+                        render: (v: number) => (v > 0 ? `${v} ms` : '-'),
+                      },
+                      {
+                        title: 'Mbps',
+                        dataIndex: 'downloadMbps',
+                        render: (v: number) => <strong>{v} Mbps</strong>,
+                      },
+                      {
+                        title: '',
+                        render: (_: unknown, r: ServerBenchResult) => (
+                          <Button
+                            size="small"
+                            type="primary"
+                            disabled={!r.success}
+                            loading={ytLoading}
+                            onClick={() => void handleSetupYouTubeAdFree(true, r.connectionName)}
+                          >
+                            {isFa ? 'فعال‌سازی همین سرور' : 'Use This'}
+                          </Button>
+                        ),
+                      },
+                    ]}
+                  />
+                )}
               </Space>
             ),
           },

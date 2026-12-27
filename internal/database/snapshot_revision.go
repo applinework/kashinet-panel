@@ -12,19 +12,28 @@ import (
 // SQLite trigger bodies can also refer to retired columns; clear old definitions before DDL.
 func dropSnapshotRevisionTriggers(db *gorm.DB) error {
 	return db.Transaction(func(tx *gorm.DB) error {
-		for _, table := range []string{"inbounds", "clients"} {
-			name := "snapshot_revision_" + table
-			commands := []string{fmt.Sprintf(`DROP TRIGGER IF EXISTS %s_insert`, name), fmt.Sprintf(`DROP TRIGGER IF EXISTS %s_update`, name)}
-			if tx.Name() == DialectPostgres {
+		if tx.Name() == DialectPostgres {
+			for _, table := range []string{"inbounds", "clients", "client_inbounds", "hosts", "inbound_fallbacks"} {
 				if !tx.Migrator().HasTable(table) {
 					continue
 				}
-				commands = []string{fmt.Sprintf(`DROP TRIGGER IF EXISTS %s ON %s`, name, table)}
-			}
-			for _, command := range commands {
-				if err := tx.Exec(command).Error; err != nil {
-					return err
+				for _, prefix := range []string{"snapshot_revision_", "membership_revision_"} {
+					cmd := fmt.Sprintf(`DROP TRIGGER IF EXISTS %s%s ON %s`, prefix, table, table)
+					if err := tx.Exec(cmd).Error; err != nil {
+						return err
+					}
 				}
+			}
+			return nil
+		}
+		var trigNames []string
+		if err := tx.Raw(`SELECT name FROM sqlite_master WHERE type = 'trigger' AND (name LIKE 'snapshot_revision_%' OR name LIKE 'membership_revision_%')`).Scan(&trigNames).Error; err != nil {
+			return err
+		}
+		for _, trig := range trigNames {
+			escaped := strings.ReplaceAll(trig, `"`, `""`)
+			if err := tx.Exec(`DROP TRIGGER IF EXISTS "` + escaped + `"`).Error; err != nil {
+				return err
 			}
 		}
 		return nil

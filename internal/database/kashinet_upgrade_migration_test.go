@@ -191,3 +191,71 @@ func TestKashiNetUpgradeMigration(t *testing.T) {
 		}
 	}
 }
+
+func TestUpgradeFrom3130WithMembershipRevisionTriggers(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "xui_3130.db")
+	rawDB, err := gorm.Open(sqlite.Open(dbPath), &gorm.Config{})
+	if err != nil {
+		t.Fatalf("open 3.13.0 db: %v", err)
+	}
+	stmts := []string{
+		`CREATE TABLE users (id INTEGER PRIMARY KEY AUTOINCREMENT, username TEXT UNIQUE NOT NULL, password TEXT)`,
+		`CREATE TABLE inbounds (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			user_id INTEGER,
+			up INTEGER DEFAULT 0,
+			down INTEGER DEFAULT 0,
+			total INTEGER DEFAULT 0,
+			remark TEXT,
+			enable BOOLEAN DEFAULT 1,
+			expiry_time INTEGER DEFAULT 0,
+			listen TEXT,
+			port INTEGER UNIQUE,
+			protocol TEXT,
+			settings TEXT,
+			stream_settings TEXT,
+			tag TEXT UNIQUE,
+			sniffing TEXT
+		)`,
+		`CREATE TABLE clients (id INTEGER PRIMARY KEY AUTOINCREMENT, email TEXT UNIQUE NOT NULL, uuid TEXT, enable BOOLEAN DEFAULT 1)`,
+		`CREATE TABLE client_inbounds (id INTEGER PRIMARY KEY AUTOINCREMENT, client_id INTEGER, inbound_id INTEGER)`,
+		`CREATE TRIGGER membership_revision_client_inbounds_insert AFTER INSERT ON client_inbounds BEGIN UPDATE inbounds SET remark = remark WHERE id = NEW.inbound_id; END`,
+		`CREATE TRIGGER membership_revision_client_inbounds_update AFTER UPDATE ON client_inbounds BEGIN UPDATE inbounds SET remark = remark WHERE id = NEW.inbound_id; END`,
+		`CREATE TRIGGER membership_revision_client_inbounds_delete AFTER DELETE ON client_inbounds BEGIN UPDATE inbounds SET remark = remark WHERE id = OLD.inbound_id; END`,
+		`INSERT INTO users (id, username, password) VALUES (1, 'admin', 'hash')`,
+		`INSERT INTO inbounds (id, user_id, remark, port, protocol, tag) VALUES (1, 1, 'vless-443', 443, 'vless', 'in-443')`,
+		`INSERT INTO clients (id, email, uuid, enable) VALUES (1, 'u1@test', 'uuid-1', 1)`,
+		`INSERT INTO client_inbounds (client_id, inbound_id) VALUES (1, 1)`,
+	}
+	for _, s := range stmts {
+		if err := rawDB.Exec(s).Error; err != nil {
+			t.Fatalf("seed 3.13.0 db: %v", err)
+		}
+	}
+	sqlDB, _ := rawDB.DB()
+	_ = sqlDB.Close()
+
+	if err := InitDB(dbPath); err != nil {
+		t.Fatalf("InitDB upgrade from 3.13.0 with membership_revision triggers failed: %v", err)
+	}
+	t.Cleanup(func() { _ = CloseDB() })
+
+	var dangling int64
+	if err := db.Raw(`SELECT COUNT(*) FROM sqlite_master WHERE type = 'trigger' AND name LIKE 'membership_revision_%'`).Scan(&dangling).Error; err != nil {
+		t.Fatalf("query triggers: %v", err)
+	}
+	if dangling != 0 {
+		t.Fatalf("expected 0 dangling membership_revision triggers, got %d", dangling)
+	}
+	var snapCount int64
+	if err := db.Raw(`SELECT COUNT(*) FROM sqlite_master WHERE type = 'trigger' AND name = 'snapshot_revision_inbounds_insert'`).Scan(&snapCount).Error; err != nil {
+		t.Fatalf("query snapshot trigger: %v", err)
+	}
+	if snapCount != 1 {
+		t.Fatalf("expected snapshot_revision_inbounds_insert trigger to exist")
+	}
+	var ib model.Inbound
+	if err := db.Where("id = ?", 1).First(&ib).Error; err != nil {
+		t.Fatalf("inbound id=1 missing after upgrade: %v", err)
+	}
+}

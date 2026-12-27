@@ -457,6 +457,13 @@ func (a *XraySettingController) surfshark(c *gin.Context) {
 		resp, err = a.SurfsharkService.SaveAutoRotateConfig(cfg)
 	case "rotateNow":
 		resp, err = a.SurfsharkService.RunAutoRotate()
+	case "youtubeAdFree":
+		var req integration.SurfsharkYouTubeAdFreeRequest
+		if bindErr := c.ShouldBindJSON(&req); bindErr != nil {
+			err = bindErr
+			break
+		}
+		resp, err = a.SurfsharkService.SetupYouTubeAdFree(req)
 	default:
 		jsonMsg(c, "unknown action", common.NewError("unknown action"))
 		return
