@@ -272,4 +272,7 @@ func TestSurfsharkMultiKeyPoolDistribution(t *testing.T) {
 	if creds.PrivateKeyForIndex(0) != priv1 || creds.PrivateKeyForIndex(1) != priv2 || creds.PrivateKeyForIndex(2) != priv1 {
 		t.Fatalf("unexpected round-robin key distribution")
 	}
+	if !(SurfsharkAutoRotateConfig{}).adaptiveMTUEnabled() {
+		t.Fatalf("expected adaptiveMTUEnabled to default to true")
+	}
 }

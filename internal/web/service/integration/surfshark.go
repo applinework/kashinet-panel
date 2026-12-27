@@ -302,9 +302,14 @@ type SurfsharkAutoRotateConfig struct {
 	CountryCodes      []string `json:"countryCodes,omitempty"`
 	TargetInboundID   int      `json:"targetInboundId,omitempty"`
 	BlockQUIC         bool     `json:"blockQuic"`
+	AdaptiveMTU       *bool    `json:"adaptiveMtu,omitempty"`
 	LastRotateAt      int64    `json:"lastRotateAt,omitempty"`
 	LastRotateSummary string   `json:"lastRotateSummary,omitempty"`
 	LastRotateTags    []string `json:"lastRotateTags,omitempty"`
+}
+
+func (c SurfsharkAutoRotateConfig) adaptiveMTUEnabled() bool {
+	return c.AdaptiveMTU == nil || *c.AdaptiveMTU
 }
 
 // SurfsharkService manages Surfshark WireGuard credentials, live cluster catalog,
@@ -960,7 +965,10 @@ func (s *SurfsharkService) RunAutoRotate() (*SurfsharkAutoRotateConfig, error) {
 	benchReq := SurfsharkBenchmarkRequest{
 		ConnectionMode: creds.ConnectionMode,
 		IranServerAddr: creds.IranServerAddr,
-		SkipMTUSweep:   true,
+		SkipMTUSweep:   !cfg.adaptiveMTUEnabled(),
+	}
+	if cfg.adaptiveMTUEnabled() {
+		benchReq.MTUs = []int{1280, 1320, 1360}
 	}
 	switch cfg.Scope {
 	case "all":
@@ -1003,13 +1011,19 @@ func (s *SurfsharkService) RunAutoRotate() (*SurfsharkAutoRotateConfig, error) {
 	if len(winners) == 0 {
 		return nil, common.NewError("auto-rotate benchmark found no reachable Surfshark clusters; keeping existing config")
 	}
-	mtu := creds.RecommendedMTU
-	if mtu < 1280 || mtu > surfsharkDefaultMTU {
-		mtu = surfsharkDefaultMTU
+	primaryMTU := creds.RecommendedMTU
+	if cfg.adaptiveMTUEnabled() && bench.RecommendedMTU >= 1280 && bench.RecommendedMTU <= surfsharkDefaultMTU {
+		primaryMTU = bench.RecommendedMTU
+		creds.RecommendedMTU = primaryMTU
 	}
+	if primaryMTU < 1280 || primaryMTU > surfsharkDefaultMTU {
+		primaryMTU = surfsharkDefaultMTU
+	}
+	backupMTU := max(1280, primaryMTU-40)
 	obs := make([]map[string]any, 0, len(winners))
 	countries := make([]SurfsharkCountryTarget, 0, len(winners))
 	tags := make([]string, 0, len(winners))
+	wantState := make(map[string]string, len(winners))
 	for i, w := range winners {
 		tag := SanitizeSurfsharkTag(w.ConnectionName)
 		cl := SurfsharkCluster{
@@ -1021,9 +1035,14 @@ func (s *SurfsharkService) RunAutoRotate() (*SurfsharkAutoRotateConfig, error) {
 			ResolvedIP:     w.ResolvedIP,
 			Load:           w.Load,
 		}
+		obMTU := primaryMTU
+		if cfg.adaptiveMTUEnabled() && i > 0 {
+			obMTU = backupMTU
+		}
 		obCreds := *creds
 		obCreds.PrivateKey = creds.PrivateKeyForIndex(i)
-		obs = append(obs, BuildWireGuardOutbound(&obCreds, cl, tag, mtu, 25, false))
+		obs = append(obs, BuildWireGuardOutbound(&obCreds, cl, tag, obMTU, 25, false))
+		wantState[tag] = fmt.Sprintf("%d|%s", obMTU, obCreds.PrivateKey)
 		countries = append(countries, SurfsharkCountryTarget{
 			OutboundTag: tag,
 			CountryCode: w.CountryCode,
@@ -1032,8 +1051,36 @@ func (s *SurfsharkService) RunAutoRotate() (*SurfsharkAutoRotateConfig, error) {
 		tags = append(tags, tag)
 	}
 
+	// Zero-disconnect No-Op Skip: if the exact same tags, MTUs, and keys are already active, avoid reloading Xray.
+	alreadyIdentical := false
+	if tpl, tErr := s.GetXrayConfigTemplate(); tErr == nil && strings.TrimSpace(tpl) != "" {
+		var curCfg struct {
+			Outbounds []struct {
+				Tag      string `json:"tag"`
+				Settings struct {
+					MTU       int    `json:"mtu"`
+					SecretKey string `json:"secretKey"`
+				} `json:"settings"`
+			} `json:"outbounds"`
+		}
+		if json.Unmarshal([]byte(tpl), &curCfg) == nil {
+			matched := 0
+			totalSS := 0
+			for _, ob := range curCfg.Outbounds {
+				if !strings.HasPrefix(ob.Tag, "surfshark-") {
+					continue
+				}
+				totalSS++
+				if want, ok := wantState[ob.Tag]; ok && want == fmt.Sprintf("%d|%s", ob.Settings.MTU, ob.Settings.SecretKey) {
+					matched++
+				}
+			}
+			alreadyIdentical = totalSS == len(wantState) && matched == len(wantState)
+		}
+	}
+
 	targetIB := cfg.TargetInboundID
-	if targetIB > 0 {
+	if targetIB > 0 && !alreadyIdentical {
 		appAware := true
 		blockQuic := cfg.BlockQUIC
 		_, err = s.SetupPerUserSmartRouting(SurfsharkPerUserRequest{
@@ -1053,9 +1100,13 @@ func (s *SurfsharkService) RunAutoRotate() (*SurfsharkAutoRotateConfig, error) {
 
 	best := winners[0]
 	usedKeys := min(len(tags), max(1, len(creds.KeyPool())))
-	summary := fmt.Sprintf("Top %d updated (%d keys — #1: %s %s — %dms, %.1f Mbps)", len(tags), usedKeys, best.CountryCode, best.Location, best.PingMs, best.DownloadMbps)
+	prefix := "Top"
+	if alreadyIdentical {
+		prefix = "Optimal (zero reload) — Top"
+	}
+	summary := fmt.Sprintf("%s %d active (%d keys, MTU %d/%d, MSS 1280+BBR — #1: %s %s %dms, %.1f Mbps)", prefix, len(tags), usedKeys, primaryMTU, backupMTU, best.CountryCode, best.Location, best.PingMs, best.DownloadMbps)
 	if best.IranPingMs > 0 {
-		summary = fmt.Sprintf("Top %d updated (%d keys — #1: %s %s — Iran %dms, Global %dms, %.1f Mbps)", len(tags), usedKeys, best.CountryCode, best.Location, best.IranPingMs, best.PingMs, best.DownloadMbps)
+		summary = fmt.Sprintf("%s %d active (%d keys, MTU %d/%d, MSS 1280+BBR — #1: %s %s Iran %dms, Global %dms, %.1f Mbps)", prefix, len(tags), usedKeys, primaryMTU, backupMTU, best.CountryCode, best.Location, best.IranPingMs, best.PingMs, best.DownloadMbps)
 	}
 	creds.AutoRotate.LastRotateAt = time.Now().Unix()
 	creds.AutoRotate.LastRotateSummary = summary
@@ -1214,7 +1265,7 @@ func (s *SurfsharkService) CheckAndRunScheduledRotate() {
 	if creds.AutoRotate.LastRotateAt > 0 && now-creds.AutoRotate.LastRotateAt < intervalSec {
 		return
 	}
-	if creds.AutoRotate.LastRotateAt > 0 {
+	if creds.AutoRotate.LastRotateAt > 0 && !creds.AutoRotate.adaptiveMTUEnabled() {
 		tmpl, _ := s.GetXrayConfigTemplate()
 		obs := fetchLiveSurfsharkObservatory(tmpl)
 		total := len(obs)
@@ -2230,6 +2281,14 @@ func ensureInboundAntiTimeout(base *model.Inbound) {
 	}
 	if v, ok := sockopt["tcpNoDelay"].(bool); !ok || !v {
 		sockopt["tcpNoDelay"] = true
+		changed = true
+	}
+	if v, ok := sockopt["tcpMaxSeg"].(float64); !ok || v != 1280 {
+		sockopt["tcpMaxSeg"] = float64(1280)
+		changed = true
+	}
+	if v, ok := sockopt["tcpcongestion"].(string); !ok || v != "bbr" {
+		sockopt["tcpcongestion"] = "bbr"
 		changed = true
 	}
 	if changed {

@@ -90,6 +90,7 @@ interface SurfsharkAutoRotateConfig {
   countryCodes?: string[];
   targetInboundId?: number;
   blockQuic: boolean;
+  adaptiveMtu?: boolean;
   lastRotateAt?: number;
   lastRotateSummary?: string;
   lastRotateTags?: string[];
@@ -400,6 +401,7 @@ export default function SurfsharkModal({
     topN: 3,
     scope: 'nearby',
     blockQuic: true,
+    adaptiveMtu: true,
   });
   const [rotateSaving, setRotateSaving] = useState(false);
   const [rotateRunning, setRotateRunning] = useState(false);
@@ -438,6 +440,7 @@ export default function SurfsharkModal({
           countryCodes: d.autoRotate.countryCodes,
           targetInboundId: d.autoRotate.targetInboundId,
           blockQuic: d.autoRotate.blockQuic !== false,
+          adaptiveMtu: d.autoRotate.adaptiveMtu !== false,
           lastRotateAt: d.autoRotate.lastRotateAt,
           lastRotateSummary: d.autoRotate.lastRotateSummary,
           lastRotateTags: d.autoRotate.lastRotateTags,
@@ -2099,6 +2102,17 @@ export default function SurfsharkModal({
                           { value: 'custom', label: isFa ? 'کشورهای انتخابی' : 'Custom' },
                         ]}
                       />
+                    </Space>
+                    <Space wrap>
+                      <Switch
+                        checked={autoRotate.adaptiveMtu !== false}
+                        onChange={(v) => setAutoRotate((prev) => ({ ...prev, adaptiveMtu: v }))}
+                      />
+                      <Text>
+                        {isFa
+                          ? 'تنظیم خودکار و بدون قطعی MTU / MSS (1280) + BBR در ساعات مختلف (ضد افت سرعت)'
+                          : 'Zero-Downtime Adaptive MTU / TCP MSS (1280) + BBR'}
+                      </Text>
                     </Space>
                     <Select
                       allowClear
