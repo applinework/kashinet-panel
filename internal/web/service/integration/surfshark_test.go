@@ -74,8 +74,16 @@ func TestSurfsharkGetClustersAndBuildOutbound(t *testing.T) {
 	if ob["tag"] != "surfshark-tr-ist" || ob["protocol"] != "wireguard" {
 		t.Fatalf("unexpected outbound: %+v", ob)
 	}
-	if ob["targetStrategy"] != "ForceIPv4" {
-		t.Fatalf("expected targetStrategy ForceIPv4, got %+v", ob["targetStrategy"])
+	if ob["targetStrategy"] != nil {
+		t.Fatalf("expected no targetStrategy on WireGuard outbound to avoid local poisoned DNS, got %+v", ob["targetStrategy"])
+	}
+	ss := ob["streamSettings"].(map[string]any)
+	sockopt := ss["sockopt"].(map[string]any)
+	if sockopt["domainStrategy"] != "UseIPv4" {
+		t.Fatalf("expected sockopt.domainStrategy UseIPv4, got %+v", sockopt["domainStrategy"])
+	}
+	if ip := surfsharkEmbeddedIPs()["tr-ist.prod.surfshark.com"]; ip == "" {
+		t.Fatalf("expected embedded resolved IP for tr-ist.prod.surfshark.com")
 	}
 }
 

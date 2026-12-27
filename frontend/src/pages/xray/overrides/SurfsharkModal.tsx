@@ -325,7 +325,7 @@ export default function SurfsharkModal({
   const [benchResult, setBenchResult] = useState<BenchmarkResponse | null>(null);
 
   const [phoneOverheadOffset, setPhoneOverheadOffset] = useState<number>(95);
-  const [minPhonePing, setMinPhonePing] = useState<number>(60);
+  const [minPhonePing, setMinPhonePing] = useState<number>(50);
   const [maxPhonePing, setMaxPhonePing] = useState<number>(190);
   const [maxJitterMs, setMaxJitterMs] = useState<number>(25);
   const [minSpeedMbps, setMinSpeedMbps] = useState<number>(20);
@@ -387,6 +387,7 @@ export default function SurfsharkModal({
         setIranServers(d.iranServers);
       }
       setResolveDirectIp(Boolean(d.resolveDirectIp));
+      setPhoneOverheadOffset(d.resolveDirectIp ? 20 : 95);
       if (d.autoRotate) {
         setAutoRotate({
           enabled: Boolean(d.autoRotate.enabled),
@@ -463,7 +464,6 @@ export default function SurfsharkModal({
     const obs = peers.map((p) => ({
       tag: sanitizeTag(p.connectionName),
       protocol: 'wireguard',
-      targetStrategy: 'ForceIPv4',
       streamSettings: { sockopt: { domainStrategy: 'UseIPv4' } },
       settings: {
         secretKey: privKey,
@@ -636,6 +636,7 @@ export default function SurfsharkModal({
 
   const handleToggleResolveDirectIp = async (next: boolean) => {
     setResolveDirectIp(next);
+    setPhoneOverheadOffset(next ? 20 : 95);
     try {
       const res = await HttpUtil.post(
         '/panel/api/xray/surfshark/setResolveIp',
@@ -668,7 +669,6 @@ export default function SurfsharkModal({
   ) => ({
     tag: sanitizeTag(cluster.connectionName),
     protocol: 'wireguard',
-    targetStrategy: 'ForceIPv4',
     streamSettings: {
       sockopt: {
         domainStrategy: 'UseIPv4',
@@ -798,7 +798,6 @@ export default function SurfsharkModal({
     const obs = top.map((s) => ({
       tag: sanitizeTag(s.connectionName),
       protocol: 'wireguard',
-      targetStrategy: 'ForceIPv4',
       streamSettings: {
         sockopt: {
           domainStrategy: 'UseIPv4',
@@ -872,7 +871,6 @@ export default function SurfsharkModal({
     const obs = chosen.map((s) => ({
       tag: sanitizeTag(s.connectionName),
       protocol: 'wireguard',
-      targetStrategy: 'ForceIPv4',
       streamSettings: { sockopt: { domainStrategy: 'UseIPv4' } },
       settings: {
         secretKey: data.privateKey || '',

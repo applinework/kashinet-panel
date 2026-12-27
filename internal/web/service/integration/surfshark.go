@@ -30,18 +30,19 @@ import (
 )
 
 const (
-	surfsharkDefaultAddress           = "10.14.0.2/32"
-	surfsharkDefaultPort              = 51820
-	surfsharkDefaultMTU               = 1360
-	surfsharkDirectMTU                = 1400
-	surfsharkHybridMTU                = 1340
-	surfsharkCacheTTL                 = 5 * time.Minute
-	surfsharkMaxBench                 = 150
-	surfsharkDefaultBench             = 8
-	surfsharkBenchChunkSize           = 4
-	surfsharkEstPhoneOverheadTunneled = int64(95)
-	surfsharkEstPhoneOverheadDirect   = int64(75)
-	surfsharkYouTubeAdFreeTag         = "ss-yt-adfree"
+	surfsharkDefaultAddress             = "10.14.0.2/32"
+	surfsharkDefaultPort                = 51820
+	surfsharkDefaultMTU                 = 1360
+	surfsharkDirectMTU                  = 1400
+	surfsharkHybridMTU                  = 1340
+	surfsharkCacheTTL                   = 5 * time.Minute
+	surfsharkMaxBench                   = 150
+	surfsharkDefaultBench               = 8
+	surfsharkBenchChunkSize             = 4
+	surfsharkEstPhoneOverheadTunneled   = int64(95)
+	surfsharkEstPhoneOverheadDirect     = int64(75)
+	surfsharkEstPhoneOverheadIranServer = int64(20)
+	surfsharkYouTubeAdFreeTag           = "ss-yt-adfree"
 )
 
 var (
@@ -87,8 +88,31 @@ var (
 		{DialAddr: "94.140.14.14:443", ServerName: "dns.adguard-dns.com", URLFormat: "https://94.140.14.14/resolve?name=%s&type=A"},
 		{DialAddr: "1.1.1.1:443", ServerName: "cloudflare-dns.com", URLFormat: "https://1.1.1.1/dns-query?name=%s&type=A"},
 		{DialAddr: "8.8.8.8:443", ServerName: "dns.google", URLFormat: "https://8.8.8.8/resolve?name=%s&type=A"},
+		{DialAddr: "1.1.1.1:443", ServerName: "", URLFormat: "https://1.1.1.1/dns-query?name=%s&type=A"},
+		{DialAddr: "8.8.8.8:443", ServerName: "", URLFormat: "https://8.8.8.8/resolve?name=%s&type=A"},
 	}
+
+	surfsharkEmbeddedIPOnce sync.Once
+	surfsharkEmbeddedIPMap  map[string]string
 )
+
+func surfsharkEmbeddedIPs() map[string]string {
+	surfsharkEmbeddedIPOnce.Do(func() {
+		surfsharkEmbeddedIPMap = make(map[string]string)
+		var arr []struct {
+			ConnectionName string `json:"connectionName"`
+			ResolvedIP     string `json:"resolvedIp"`
+		}
+		if err := json.Unmarshal(surfsharkEmbeddedClustersJSON, &arr); err == nil {
+			for _, item := range arr {
+				if clean, ok := isCleanPublicIPv4(item.ResolvedIP); ok && item.ConnectionName != "" {
+					surfsharkEmbeddedIPMap[strings.ToLower(strings.TrimSpace(item.ConnectionName))] = clean
+				}
+			}
+		}
+	})
+	return surfsharkEmbeddedIPMap
+}
 
 type surfsharkDoHProvider struct {
 	DialAddr   string
@@ -206,6 +230,11 @@ func ResolveSurfsharkHostIP(ctx context.Context, host string) (string, error) {
 
 	ip, err := surfsharkDoHLookupFunc(ctx, h)
 	if err != nil {
+		if fallbackIP, ok := surfsharkEmbeddedIPs()[h]; ok {
+			if clean, ok2 := isCleanPublicIPv4(fallbackIP); ok2 {
+				return clean, nil
+			}
+		}
 		return "", err
 	}
 	clean, ok := isCleanPublicIPv4(ip)
@@ -1213,6 +1242,7 @@ func (s *SurfsharkService) GetClusters(forceRefresh bool) ([]SurfsharkCluster, e
 		Location       string   `json:"location"`
 		ConnectionName string   `json:"connectionName"`
 		PubKey         string   `json:"pubKey"`
+		ResolvedIP     string   `json:"resolvedIp"`
 		Load           int      `json:"load"`
 		Tags           []string `json:"tags"`
 		FlagURL        string   `json:"flagUrl"`
@@ -1221,10 +1251,15 @@ func (s *SurfsharkService) GetClusters(forceRefresh bool) ([]SurfsharkCluster, e
 		return nil, err
 	}
 
+	embeddedIPs := surfsharkEmbeddedIPs()
 	clusters := make([]SurfsharkCluster, 0, len(raw))
 	for _, r := range raw {
 		if strings.TrimSpace(r.ConnectionName) == "" || strings.TrimSpace(r.PubKey) == "" {
 			continue
+		}
+		resIP := strings.TrimSpace(r.ResolvedIP)
+		if resIP == "" {
+			resIP = embeddedIPs[strings.ToLower(strings.TrimSpace(r.ConnectionName))]
 		}
 		clusters = append(clusters, SurfsharkCluster{
 			ID:             r.ID,
@@ -1236,6 +1271,7 @@ func (s *SurfsharkService) GetClusters(forceRefresh bool) ([]SurfsharkCluster, e
 			ConnectionName: r.ConnectionName,
 			Endpoint:       fmt.Sprintf("%s:%d", r.ConnectionName, surfsharkDefaultPort),
 			PubKey:         r.PubKey,
+			ResolvedIP:     resIP,
 			Load:           r.Load,
 			Tags:           r.Tags,
 			FlagURL:        r.FlagURL,
@@ -1294,9 +1330,8 @@ func BuildWireGuardOutbound(creds *SurfsharkCredentials, cluster SurfsharkCluste
 		endpointHost = cluster.ConnectionName
 	}
 	return map[string]any{
-		"tag":            tag,
-		"protocol":       "wireguard",
-		"targetStrategy": "ForceIPv4",
+		"tag":      tag,
+		"protocol": "wireguard",
 		"streamSettings": map[string]any{
 			"sockopt": map[string]any{
 				"domainStrategy": "UseIPv4",
@@ -1460,12 +1495,15 @@ func selectBenchmarkCandidates(all []SurfsharkCluster, req SurfsharkBenchmarkReq
 	return picked
 }
 
-func estimatePhonePingMs(r SurfsharkServerBenchResult, mode string) int64 {
+func estimatePhonePingMs(r SurfsharkServerBenchResult, mode string, isIranServer bool) int64 {
 	if !r.Success || r.PingMs <= 0 {
 		return 0
 	}
 	if r.IranPingMs > 0 {
-		return r.IranPingMs + 35
+		return r.IranPingMs + 25
+	}
+	if isIranServer {
+		return r.PingMs + surfsharkEstPhoneOverheadIranServer
 	}
 	if strings.EqualFold(strings.TrimSpace(mode), "direct") {
 		return r.PingMs + surfsharkEstPhoneOverheadDirect
@@ -1814,7 +1852,7 @@ func (s *SurfsharkService) RunBenchmark(req SurfsharkBenchmarkRequest) (*Surfsha
 							if hasIranTarget {
 								res.IranPingMs = measureIranRTT(client, iranAddr)
 							}
-							res.EstimatedPhonePingMs = estimatePhonePingMs(res, mode)
+							res.EstimatedPhonePingMs = estimatePhonePingMs(res, mode, useDirectIP)
 							res.ZeroJitter = res.JitterMs <= 25
 							res.Score = computeServerScore(res, hasIranTarget)
 						}
@@ -1836,7 +1874,7 @@ func (s *SurfsharkService) RunBenchmark(req SurfsharkBenchmarkRequest) (*Surfsha
 							if hasIranTarget {
 								res.IranPingMs = measureIranRTT(client, iranAddr)
 							}
-							res.EstimatedPhonePingMs = estimatePhonePingMs(res, mode)
+							res.EstimatedPhonePingMs = estimatePhonePingMs(res, mode, useDirectIP)
 							res.ZeroJitter = res.JitterMs <= 25
 							res.Score = computeServerScore(res, hasIranTarget)
 						}
@@ -1908,7 +1946,7 @@ func (s *SurfsharkService) RunBenchmark(req SurfsharkBenchmarkRequest) (*Surfsha
 							serverResults[idx].FragmentationOK = fragOK
 							serverResults[idx].DownloadMbps = mbps
 							serverResults[idx].DeepProbed = true
-							serverResults[idx].EstimatedPhonePingMs = estimatePhonePingMs(serverResults[idx], mode)
+							serverResults[idx].EstimatedPhonePingMs = estimatePhonePingMs(serverResults[idx], mode, useDirectIP)
 							serverResults[idx].ZeroJitter = serverResults[idx].JitterMs <= 25
 							serverResults[idx].Score = computeServerScore(serverResults[idx], hasIranTarget)
 						} else {
