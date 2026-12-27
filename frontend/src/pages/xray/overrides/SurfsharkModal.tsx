@@ -103,6 +103,7 @@ interface SurfsharkData {
   connectionMode?: 'tunneled' | 'direct' | 'hybrid';
   iranServerAddr?: string;
   iranServers?: SurfsharkIranServer[];
+  resolveDirectIp?: boolean;
   autoRotate?: SurfsharkAutoRotateConfig;
   recommendedMtu?: number;
   kernelTunSupported?: boolean;
@@ -118,6 +119,7 @@ interface SurfsharkCluster {
   connectionName: string;
   endpoint: string;
   pubKey: string;
+  resolvedIp?: string;
   load: number;
   tags?: string[];
 }
@@ -128,6 +130,7 @@ interface ServerBenchResult {
   countryCode: string;
   location: string;
   pubKey: string;
+  resolvedIp?: string;
   load: number;
   mtu: number;
   success: boolean;
@@ -210,6 +213,8 @@ export default function SurfsharkModal({
   const [mtu, setMtu] = useState<number>(1360);
   const [keepAlive, setKeepAlive] = useState<number>(25);
   const [useKernelTun, setUseKernelTun] = useState<boolean>(true);
+  const [resolveDirectIp, setResolveDirectIp] = useState<boolean>(false);
+  const [addingSelected, setAddingSelected] = useState<boolean>(false);
 
   const [clusters, setClusters] = useState<SurfsharkCluster[]>([]);
   const [clustersLoading, setClustersLoading] = useState(false);
@@ -271,6 +276,7 @@ export default function SurfsharkModal({
       if (Array.isArray(d.iranServers)) {
         setIranServers(d.iranServers);
       }
+      setResolveDirectIp(Boolean(d.resolveDirectIp));
       if (d.autoRotate) {
         setAutoRotate({
           enabled: Boolean(d.autoRotate.enabled),
@@ -337,6 +343,7 @@ export default function SurfsharkModal({
       const payload = {
         key: keyInput.trim() || data?.privateKey || '',
         connectionMode: mode,
+        resolveDirectIp,
       };
       const res = await HttpUtil.post('/panel/api/xray/surfshark/setKey', payload, JSON_OPTS);
       if (res?.success && res.obj) {
@@ -383,7 +390,38 @@ export default function SurfsharkModal({
     e.target.value = '';
   };
 
-  const buildOutbound = (cluster: SurfsharkCluster, mtuOverride?: number) => ({
+  const handleToggleResolveDirectIp = async (next: boolean) => {
+    setResolveDirectIp(next);
+    try {
+      const res = await HttpUtil.post(
+        '/panel/api/xray/surfshark/setResolveIp',
+        { resolveDirectIp: next },
+        JSON_OPTS,
+      );
+      if (res?.success && res.obj) {
+        setData(res.obj as SurfsharkData);
+        messageApi.success(
+          next
+            ? isFa
+              ? 'حالت سرور ایران (تبدیل خودکار دامنه به IP تمیز با DoH) فعال شد'
+              : 'Iran Server Mode (DoH clean IPv4 resolution) enabled'
+            : isFa
+              ? 'حالت آی‌پی مستقیم DoH غیرفعال شد'
+              : 'Iran DoH Direct-IP mode disabled',
+        );
+      } else if (res?.msg) {
+        messageApi.error(res.msg);
+      }
+    } catch {
+      messageApi.error(isFa ? 'خطا در ذخیره تنظیم DoH' : 'Failed to save DoH setting');
+    }
+  };
+
+  const buildOutbound = (
+    cluster: SurfsharkCluster,
+    mtuOverride?: number,
+    resolvedIpOverride?: string,
+  ) => ({
     tag: sanitizeTag(cluster.connectionName),
     protocol: 'wireguard',
     targetStrategy: 'ForceIPv4',
@@ -399,7 +437,7 @@ export default function SurfsharkModal({
       noKernelTun: !(useKernelTun && data?.kernelTunSupported !== false),
       peers: [
         {
-          endpoint: `${cluster.connectionName}:51820`,
+          endpoint: `${resolvedIpOverride || cluster.resolvedIp || cluster.connectionName}:51820`,
           publicKey: cluster.pubKey,
           allowedIPs: ['0.0.0.0/0'],
           keepAlive,
@@ -408,7 +446,7 @@ export default function SurfsharkModal({
     },
   });
 
-  const handleAddSelected = (createBalancer: boolean) => {
+  const handleAddSelected = async (createBalancer: boolean) => {
     if (!data?.hasKey || !data.privateKey) {
       messageApi.warning(
         isFa ? 'ابتدا در تب اول کلید سورف‌شارک را ذخیره کنید' : 'Save your Surfshark key first',
@@ -421,7 +459,31 @@ export default function SurfsharkModal({
       messageApi.warning(isFa ? 'حداقل یک سرور انتخاب کنید' : 'Select at least one server');
       return;
     }
-    const obs = chosen.map((c) => buildOutbound(c));
+    let ipMap: Record<string, string> = {};
+    if (resolveDirectIp) {
+      setAddingSelected(true);
+      try {
+        const res = await HttpUtil.post(
+          '/panel/api/xray/surfshark/resolveIps',
+          { connectionNames: chosen.map((c) => c.connectionName) },
+          JSON_OPTS,
+        );
+        if (res?.success && res.obj && typeof res.obj === 'object') {
+          ipMap = res.obj as Record<string, string>;
+        }
+        const unresolved = chosen.filter((c) => !ipMap[c.connectionName]).length;
+        if (unresolved > 0) {
+          messageApi.warning(
+            isFa
+              ? `آی‌پی تمیز برای ${unresolved} سرور پیدا نشد و با دامنه ثبت می‌شوند`
+              : `${unresolved} server(s) could not be resolved via DoH and kept hostname`,
+          );
+        }
+      } finally {
+        setAddingSelected(false);
+      }
+    }
+    const obs = chosen.map((c) => buildOutbound(c, undefined, ipMap[c.connectionName]));
     if (onAddMultipleWithBalancer) {
       onAddMultipleWithBalancer({
         outbounds: obs,
@@ -461,6 +523,7 @@ export default function SurfsharkModal({
           iranServerAddr: iranServerAddr.trim(),
           maxServers: scanAllCountries ? 120 : Math.max(8, balancerTopN),
           connectionMode: mode,
+          resolveDirectIp,
         },
         JSON_OPTS,
       );
@@ -491,6 +554,12 @@ export default function SurfsharkModal({
     const obs = top.map((s) => ({
       tag: sanitizeTag(s.connectionName),
       protocol: 'wireguard',
+      targetStrategy: 'ForceIPv4',
+      streamSettings: {
+        sockopt: {
+          domainStrategy: 'UseIPv4',
+        },
+      },
       settings: {
         secretKey: data.privateKey || '',
         address: [data.address || '10.14.0.2/32'],
@@ -498,7 +567,7 @@ export default function SurfsharkModal({
         noKernelTun: !(useKernelTun && data.kernelTunSupported !== false),
         peers: [
           {
-            endpoint: `${s.connectionName}:51820`,
+            endpoint: `${resolveDirectIp && s.resolvedIp ? s.resolvedIp : s.connectionName}:51820`,
             publicKey: s.pubKey,
             allowedIPs: ['0.0.0.0/0'],
             keepAlive,
@@ -739,6 +808,11 @@ export default function SurfsharkModal({
                   ? 'ترکیبی (هیبرید)'
                   : 'Hybrid'}
           </Tag>
+          {resolveDirectIp && (
+            <Tag color="gold">
+              {isFa ? 'حالت ایران: آی‌پی مستقیم DoH' : 'Iran DoH Direct IP'}
+            </Tag>
+          )}
         </Space>
         <Text type="secondary">
           {isFa ? `تعداد کلاسترهای زنده: ${clusters.length}` : `Live clusters: ${clusters.length}`}
@@ -852,6 +926,35 @@ export default function SurfsharkModal({
                     </Space>
                   </Col>
                 </Row>
+
+                <div
+                  style={{
+                    padding: '10px 12px',
+                    borderRadius: 8,
+                    border: '1px solid rgba(250, 173, 20, 0.35)',
+                    background: 'rgba(250, 173, 20, 0.06)',
+                  }}
+                >
+                  <Space align="start">
+                    <Switch
+                      checked={resolveDirectIp}
+                      onChange={(v) => void handleToggleResolveDirectIp(v)}
+                    />
+                    <div>
+                      <Text strong>
+                        {isFa
+                          ? 'حالت سرور ایران (تبدیل خودکار دامنه سورف‌شارک به IP تمیز با DoH رمزنگاری‌شده)'
+                          : 'Iran Server Mode (Auto-Resolve Clean IPv4 via Encrypted DoH)'}
+                      </Text>
+                      <br />
+                      <Text type="secondary" style={{ fontSize: 12 }}>
+                        {isFa
+                          ? 'در سرورهای ایران که DNS دامنه *.surfshark.com مسموم می‌شود، آی‌پی واقعی از طریق DoH (AdGuard / Cloudflare / Google) گرفته شده و مستقیم داخل کانفیگ قرار می‌گیرد.'
+                          : 'Bypasses poisoned OS port-53 DNS on Iran servers by resolving clean IPv4 via direct-IP HTTPS DoH (AdGuard / Cloudflare / Google).'}
+                      </Text>
+                    </div>
+                  </Space>
+                </div>
               </Space>
             ),
           },

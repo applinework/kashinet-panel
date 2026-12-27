@@ -387,8 +387,9 @@ func (a *XraySettingController) surfshark(c *gin.Context) {
 		err = a.SurfsharkService.DeleteData()
 	case "setKey":
 		var payload struct {
-			Key            string `json:"key" form:"key"`
-			ConnectionMode string `json:"connectionMode" form:"connectionMode"`
+			Key             string `json:"key" form:"key"`
+			ConnectionMode  string `json:"connectionMode" form:"connectionMode"`
+			ResolveDirectIP *bool  `json:"resolveDirectIp"`
 		}
 		_ = c.ShouldBind(&payload)
 		if payload.Key == "" {
@@ -397,7 +398,25 @@ func (a *XraySettingController) surfshark(c *gin.Context) {
 		if payload.ConnectionMode == "" {
 			payload.ConnectionMode = c.PostForm("connectionMode")
 		}
-		resp, err = a.SurfsharkService.ParseAndSaveCredentials(payload.Key, payload.ConnectionMode)
+		resp, err = a.SurfsharkService.ParseAndSaveCredentialsWithOpts(payload.Key, payload.ConnectionMode, payload.ResolveDirectIP)
+	case "setResolveIp":
+		var payload struct {
+			ResolveDirectIP bool `json:"resolveDirectIp"`
+		}
+		if bindErr := c.ShouldBindJSON(&payload); bindErr != nil {
+			err = bindErr
+			break
+		}
+		resp, err = a.SurfsharkService.SetResolveDirectIP(payload.ResolveDirectIP)
+	case "resolveIps":
+		var payload struct {
+			ConnectionNames []string `json:"connectionNames"`
+		}
+		if bindErr := c.ShouldBindJSON(&payload); bindErr != nil {
+			err = bindErr
+			break
+		}
+		resp = integration.ResolveSurfsharkHostsMap(payload.ConnectionNames)
 	case "clusters":
 		force := c.PostForm("force") == "true" || c.Query("force") == "true"
 		resp, err = a.SurfsharkService.GetClusters(force)

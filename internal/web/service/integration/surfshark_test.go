@@ -1,6 +1,7 @@
 package integration
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -152,5 +153,39 @@ func TestSelectBenchmarkCandidatesPrioritizesPrimaryHubs(t *testing.T) {
 	}
 	if !got["it-rom.prod.surfshark.com"] {
 		t.Fatalf("expected 1 IT fallback cluster to be selected, got %+v", picked)
+	}
+}
+
+func TestResolveSurfsharkHostIPRejectsPoisonAndResolvesCleanIP(t *testing.T) {
+	if _, ok := isCleanPublicIPv4("10.10.34.34"); ok {
+		t.Fatalf("expected Iran poison IP 10.10.34.34 to be rejected")
+	}
+	if _, ok := isCleanPublicIPv4("198.18.0.1"); ok {
+		t.Fatalf("expected FakeIP 198.18.0.1 to be rejected")
+	}
+	if _, ok := isCleanPublicIPv4("127.0.0.1"); ok {
+		t.Fatalf("expected loopback 127.0.0.1 to be rejected")
+	}
+	if ip, ok := isCleanPublicIPv4("185.104.184.203"); !ok || ip != "185.104.184.203" {
+		t.Fatalf("expected clean public IPv4 185.104.184.203 to be accepted, got %q (%v)", ip, ok)
+	}
+
+	origLookup := surfsharkDoHLookupFunc
+	defer func() { surfsharkDoHLookupFunc = origLookup }()
+	surfsharkDoHLookupFunc = func(_ context.Context, _ string) (string, error) {
+		return "185.104.184.203", nil
+	}
+
+	priv, _, _ := wgutil.GenerateWireguardKeypair()
+	creds, _ := ParseSurfsharkInput(priv, "tunneled")
+	creds.ResolveDirectIP = true
+	ob := BuildWireGuardOutbound(creds, SurfsharkCluster{
+		ConnectionName: "de-fra.prod.surfshark.com",
+		PubKey:         "pubDE==",
+	}, "", 1360, 25, false)
+	settings := ob["settings"].(map[string]any)
+	peers := settings["peers"].([]map[string]any)
+	if peers[0]["endpoint"] != "185.104.184.203:51820" {
+		t.Fatalf("expected direct IP endpoint 185.104.184.203:51820, got %v", peers[0]["endpoint"])
 	}
 }

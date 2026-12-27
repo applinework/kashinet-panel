@@ -10,6 +10,7 @@ import (
 	"math"
 	"net"
 	"net/http"
+	"net/url"
 	"regexp"
 	"slices"
 	"sort"
@@ -70,7 +71,184 @@ var (
 	surfsharkDegradeStreak    int
 
 	surfsharkBatchRunner = outbound.WithOutboundsBatchClients
+
+	surfsharkDoHCacheMu    sync.Mutex
+	surfsharkDoHCache      = map[string]surfsharkDoHCacheEntry{}
+	surfsharkDoHLookupFunc = querySurfsharkDoHProviders
+	surfsharkDoHProviders  = []surfsharkDoHProvider{
+		{DialAddr: "94.140.14.14:443", ServerName: "dns.adguard-dns.com", URLFormat: "https://94.140.14.14/resolve?name=%s&type=A"},
+		{DialAddr: "1.1.1.1:443", ServerName: "cloudflare-dns.com", URLFormat: "https://1.1.1.1/dns-query?name=%s&type=A"},
+		{DialAddr: "8.8.8.8:443", ServerName: "dns.google", URLFormat: "https://8.8.8.8/resolve?name=%s&type=A"},
+	}
 )
+
+type surfsharkDoHProvider struct {
+	DialAddr   string
+	ServerName string
+	URLFormat  string
+}
+
+type surfsharkDoHCacheEntry struct {
+	ip        string
+	expiresAt time.Time
+}
+
+const surfsharkDoHCacheTTL = 10 * time.Minute
+
+func isCleanPublicIPv4(ipStr string) (string, bool) {
+	ip := net.ParseIP(strings.TrimSpace(ipStr))
+	if ip == nil {
+		return "", false
+	}
+	v4 := ip.To4()
+	if v4 == nil {
+		return "", false
+	}
+	if !ip.IsGlobalUnicast() || ip.IsPrivate() || ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsMulticast() || ip.IsUnspecified() {
+		return "", false
+	}
+	// Reject FakeIP 198.18.0.0/15 and CGNAT 100.64.0.0/10.
+	if v4[0] == 198 && (v4[1] == 18 || v4[1] == 19) {
+		return "", false
+	}
+	if v4[0] == 100 && v4[1] >= 64 && v4[1] <= 127 {
+		return "", false
+	}
+	return v4.String(), true
+}
+
+func querySurfsharkDoHProviders(ctx context.Context, host string) (string, error) {
+	var lastErr error
+	for _, p := range surfsharkDoHProviders {
+		p := p
+		dialer := &net.Dialer{Timeout: 3500 * time.Millisecond}
+		tr := &http.Transport{
+			TLSClientConfig: &tls.Config{
+				ServerName:         p.ServerName,
+				InsecureSkipVerify: p.ServerName == "",
+			},
+		}
+		if p.DialAddr != "" {
+			tr.DialContext = func(c context.Context, network, _ string) (net.Conn, error) {
+				return dialer.DialContext(c, network, p.DialAddr)
+			}
+		}
+		cl := &http.Client{Transport: tr, Timeout: 4000 * time.Millisecond}
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, fmt.Sprintf(p.URLFormat, url.QueryEscape(host)), nil)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		req.Header.Set("Accept", "application/dns-json")
+		resp, err := cl.Do(req)
+		if err != nil {
+			tr.CloseIdleConnections()
+			lastErr = err
+			continue
+		}
+		var body struct {
+			Status int `json:"Status"`
+			Answer []struct {
+				Type int    `json:"type"`
+				Data string `json:"data"`
+			} `json:"Answer"`
+		}
+		decErr := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&body)
+		_ = resp.Body.Close()
+		tr.CloseIdleConnections()
+		if decErr != nil {
+			lastErr = decErr
+			continue
+		}
+		for _, ans := range body.Answer {
+			if ans.Type == 1 {
+				if clean, ok := isCleanPublicIPv4(ans.Data); ok {
+					return clean, nil
+				}
+			}
+		}
+		lastErr = fmt.Errorf("doh provider %s returned no clean IPv4 for %s", p.ServerName, host)
+	}
+	if lastErr == nil {
+		lastErr = fmt.Errorf("no DoH providers configured")
+	}
+	return "", lastErr
+}
+
+// ResolveSurfsharkHostIP resolves a Surfshark hostname to a clean public IPv4
+// via direct-IP encrypted DoH (bypassing poisoned OS port-53 DNS).
+func ResolveSurfsharkHostIP(ctx context.Context, host string) (string, error) {
+	h := strings.ToLower(strings.TrimSpace(host))
+	if hh, _, err := net.SplitHostPort(h); err == nil {
+		h = strings.TrimSpace(hh)
+	}
+	h = strings.Trim(h, "[]")
+	if h == "" {
+		return "", common.NewError("empty host")
+	}
+	if clean, ok := isCleanPublicIPv4(h); ok {
+		return clean, nil
+	}
+	surfsharkDoHCacheMu.Lock()
+	if entry, ok := surfsharkDoHCache[h]; ok && time.Now().Before(entry.expiresAt) {
+		surfsharkDoHCacheMu.Unlock()
+		return entry.ip, nil
+	}
+	surfsharkDoHCacheMu.Unlock()
+
+	ip, err := surfsharkDoHLookupFunc(ctx, h)
+	if err != nil {
+		return "", err
+	}
+	clean, ok := isCleanPublicIPv4(ip)
+	if !ok {
+		return "", fmt.Errorf("resolved IP %q is not a clean public IPv4", ip)
+	}
+	surfsharkDoHCacheMu.Lock()
+	surfsharkDoHCache[h] = surfsharkDoHCacheEntry{ip: clean, expiresAt: time.Now().Add(surfsharkDoHCacheTTL)}
+	surfsharkDoHCacheMu.Unlock()
+	return clean, nil
+}
+
+// ResolveSurfsharkHostsMap resolves a list of Surfshark hostnames concurrently
+// over encrypted DoH and returns a map of original hostname -> clean IPv4.
+func ResolveSurfsharkHostsMap(hosts []string) map[string]string {
+	out := make(map[string]string)
+	var mu sync.Mutex
+	seen := make(map[string]bool)
+	var unique []string
+	for _, raw := range hosts {
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" {
+			continue
+		}
+		key := strings.ToLower(trimmed)
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		unique = append(unique, trimmed)
+	}
+	sem := make(chan struct{}, 6)
+	var wg sync.WaitGroup
+	for _, h := range unique {
+		wg.Add(1)
+		go func(host string) {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			if ip, err := ResolveSurfsharkHostIP(ctx, host); err == nil && ip != "" {
+				mu.Lock()
+				out[host] = ip
+				mu.Unlock()
+			}
+		}(h)
+	}
+	wg.Wait()
+	return out
+}
 
 // SurfsharkIranServer defines a named Iran server or tunnel gateway to measure RTT against.
 type SurfsharkIranServer struct {
@@ -107,6 +285,7 @@ type SurfsharkCredentials struct {
 	ConnectionMode     string                    `json:"connectionMode"` // tunneled | direct | hybrid
 	IranServerAddr     string                    `json:"iranServerAddr,omitempty"`
 	IranServers        []SurfsharkIranServer     `json:"iranServers,omitempty"`
+	ResolveDirectIP    bool                      `json:"resolveDirectIp"`
 	AutoRotate         SurfsharkAutoRotateConfig `json:"autoRotate"`
 	RecommendedMTU     int                       `json:"recommendedMtu"`
 	KernelTunSupported bool                      `json:"kernelTunSupported"`
@@ -125,6 +304,7 @@ type SurfsharkCluster struct {
 	ConnectionName string   `json:"connectionName"`
 	Endpoint       string   `json:"endpoint"`
 	PubKey         string   `json:"pubKey"`
+	ResolvedIP     string   `json:"resolvedIp,omitempty"`
 	Load           int      `json:"load"`
 	Tags           []string `json:"tags"`
 	FlagURL        string   `json:"flagUrl,omitempty"`
@@ -140,6 +320,7 @@ type SurfsharkBenchmarkRequest struct {
 	MaxServers       int      `json:"maxServers"`
 	MTUs             []int    `json:"mtus"`
 	ConnectionMode   string   `json:"connectionMode"` // tunneled | direct | hybrid
+	ResolveDirectIP  *bool    `json:"resolveDirectIp,omitempty"`
 }
 
 // SurfsharkServerBenchResult stores multi-packet probe outcomes for one cluster.
@@ -149,6 +330,7 @@ type SurfsharkServerBenchResult struct {
 	CountryCode     string  `json:"countryCode"`
 	Location        string  `json:"location"`
 	PubKey          string  `json:"pubKey"`
+	ResolvedIP      string  `json:"resolvedIp,omitempty"`
 	Load            int     `json:"load"`
 	MTU             int     `json:"mtu"`
 	Success         bool    `json:"success"`
@@ -322,8 +504,14 @@ func ParseSurfsharkInput(input string, mode string) (*SurfsharkCredentials, erro
 }
 
 // ParseAndSaveCredentials parses, validates, and persists Surfshark credentials
-// while preserving any saved IranServers and AutoRotate settings.
+// while preserving any saved IranServers, ResolveDirectIP, and AutoRotate settings.
 func (s *SurfsharkService) ParseAndSaveCredentials(input string, mode string) (*SurfsharkCredentials, error) {
+	return s.ParseAndSaveCredentialsWithOpts(input, mode, nil)
+}
+
+// ParseAndSaveCredentialsWithOpts behaves like ParseAndSaveCredentials and
+// optionally updates ResolveDirectIP when provided.
+func (s *SurfsharkService) ParseAndSaveCredentialsWithOpts(input string, mode string, resolveDirectIP *bool) (*SurfsharkCredentials, error) {
 	creds, err := ParseSurfsharkInput(input, mode)
 	if err != nil {
 		return nil, err
@@ -332,7 +520,28 @@ func (s *SurfsharkService) ParseAndSaveCredentials(input string, mode string) (*
 		creds.IranServerAddr = prev.IranServerAddr
 		creds.IranServers = prev.IranServers
 		creds.AutoRotate = prev.AutoRotate
+		creds.ResolveDirectIP = prev.ResolveDirectIP
 	}
+	if resolveDirectIP != nil {
+		creds.ResolveDirectIP = *resolveDirectIP
+	}
+	raw, err := json.Marshal(creds)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.SetSurfshark(string(raw)); err != nil {
+		return nil, err
+	}
+	return creds, nil
+}
+
+// SetResolveDirectIP persists the Iran Server DoH direct-IP resolution toggle.
+func (s *SurfsharkService) SetResolveDirectIP(enabled bool) (*SurfsharkCredentials, error) {
+	creds, err := s.GetData()
+	if err != nil {
+		return nil, err
+	}
+	creds.ResolveDirectIP = enabled
 	raw, err := json.Marshal(creds)
 	if err != nil {
 		return nil, err
@@ -507,6 +716,7 @@ func (s *SurfsharkService) RunAutoRotate() (*SurfsharkAutoRotateConfig, error) {
 			CountryCode:    w.CountryCode,
 			Location:       w.Location,
 			PubKey:         w.PubKey,
+			ResolvedIP:     w.ResolvedIP,
 			Load:           w.Load,
 		}
 		obs = append(obs, BuildWireGuardOutbound(creds, cl, tag, mtu, 25, false))
@@ -778,19 +988,60 @@ func (s *SurfsharkService) GetClusters(forceRefresh bool) ([]SurfsharkCluster, e
 	}
 	surfsharkCacheMu.Unlock()
 
-	req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, surfsharkAPIBase+"/v4/server/clusters/generic", nil)
-	if err != nil {
-		return nil, err
+	fetchClusters := func(directIP string) ([]byte, error) {
+		cl := surfsharkHTTPClient
+		if directIP != "" {
+			dialer := &net.Dialer{Timeout: 8 * time.Second}
+			tr := &http.Transport{
+				TLSClientConfig: &tls.Config{ServerName: "api.surfshark.com"},
+				DialContext: func(c context.Context, network, _ string) (net.Conn, error) {
+					return dialer.DialContext(c, network, net.JoinHostPort(directIP, "443"))
+				},
+			}
+			defer tr.CloseIdleConnections()
+			cl = &http.Client{Transport: tr, Timeout: 15 * time.Second}
+		}
+		req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, surfsharkAPIBase+"/v4/server/clusters/generic", nil)
+		if err != nil {
+			return nil, err
+		}
+		resp, err := cl.Do(req)
+		if err != nil {
+			return nil, err
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			return nil, common.NewErrorf("Surfshark API error: %s", resp.Status)
+		}
+		return io.ReadAll(io.LimitReader(resp.Body, maxResponseSize))
 	}
-	resp, err := surfsharkHTTPClient.Do(req)
-	if err != nil {
-		return nil, err
+
+	var body []byte
+	var err error
+	creds, _ := s.GetData()
+	isProdAPI := strings.HasPrefix(surfsharkAPIBase, "https://api.surfshark.com")
+	if isProdAPI && creds != nil && creds.ResolveDirectIP {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		apiIP, dErr := ResolveSurfsharkHostIP(ctx, "api.surfshark.com")
+		cancel()
+		if dErr == nil && apiIP != "" {
+			body, err = fetchClusters(apiIP)
+		}
+		if len(body) == 0 {
+			body, err = fetchClusters("")
+		}
+	} else {
+		body, err = fetchClusters("")
+		if err != nil && isProdAPI {
+			// Auto-fallback to encrypted DoH when OS DNS is poisoned (e.g. Iran server).
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			apiIP, dErr := ResolveSurfsharkHostIP(ctx, "api.surfshark.com")
+			cancel()
+			if dErr == nil && apiIP != "" {
+				body, err = fetchClusters(apiIP)
+			}
+		}
 	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return nil, common.NewErrorf("Surfshark API error: %s", resp.Status)
-	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseSize))
 	if err != nil {
 		return nil, err
 	}
@@ -873,6 +1124,17 @@ func BuildWireGuardOutbound(creds *SurfsharkCredentials, cluster SurfsharkCluste
 	if useKernelTun && !xray.KernelTunBlocked() {
 		noKernelTun = false
 	}
+	endpointHost := strings.TrimSpace(cluster.ResolvedIP)
+	if endpointHost == "" && creds != nil && creds.ResolveDirectIP {
+		ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+		if ip, err := ResolveSurfsharkHostIP(ctx, cluster.ConnectionName); err == nil && ip != "" {
+			endpointHost = ip
+		}
+		cancel()
+	}
+	if endpointHost == "" {
+		endpointHost = cluster.ConnectionName
+	}
 	return map[string]any{
 		"tag":            tag,
 		"protocol":       "wireguard",
@@ -889,7 +1151,7 @@ func BuildWireGuardOutbound(creds *SurfsharkCredentials, cluster SurfsharkCluste
 			"noKernelTun": noKernelTun,
 			"peers": []map[string]any{
 				{
-					"endpoint":   fmt.Sprintf("%s:%d", cluster.ConnectionName, surfsharkDefaultPort),
+					"endpoint":   fmt.Sprintf("%s:%d", endpointHost, surfsharkDefaultPort),
 					"publicKey":  cluster.PubKey,
 					"allowedIPs": []string{"0.0.0.0/0"},
 					"keepAlive":  keepAlive,
@@ -1316,6 +1578,20 @@ func (s *SurfsharkService) RunBenchmark(req SurfsharkBenchmarkRequest) (*Surfsha
 	}
 
 	baseMTU := defaultMTUForMode(mode)
+	useDirectIP := creds.ResolveDirectIP
+	if req.ResolveDirectIP != nil {
+		useDirectIP = *req.ResolveDirectIP
+	}
+	if useDirectIP {
+		names := make([]string, len(candidates))
+		for i, c := range candidates {
+			names[i] = c.ConnectionName
+		}
+		ipMap := ResolveSurfsharkHostsMap(names)
+		for i := range candidates {
+			candidates[i].ResolvedIP = ipMap[candidates[i].ConnectionName]
+		}
+	}
 	serverResults := make([]SurfsharkServerBenchResult, len(candidates))
 
 	// Run in chunks of surfsharkBenchChunkSize so large/all-country sweeps never overload one Xray process.
@@ -1344,6 +1620,7 @@ func (s *SurfsharkService) RunBenchmark(req SurfsharkBenchmarkRequest) (*Surfsha
 						CountryCode:    cl.CountryCode,
 						Location:       cl.Location,
 						PubKey:         cl.PubKey,
+						ResolvedIP:     cl.ResolvedIP,
 						Load:           cl.Load,
 						MTU:            baseMTU,
 					}
@@ -1426,6 +1703,7 @@ func (s *SurfsharkService) RunBenchmark(req SurfsharkBenchmarkRequest) (*Surfsha
 					CountryCode:    sr.CountryCode,
 					Location:       sr.Location,
 					PubKey:         sr.PubKey,
+					ResolvedIP:     sr.ResolvedIP,
 					Load:           sr.Load,
 				}
 				topObs = append(topObs, BuildWireGuardOutbound(creds, cl, fmt.Sprintf("ss-deep-%d", i), baseMTU, 25, false))
@@ -1510,6 +1788,7 @@ func (s *SurfsharkService) RunBenchmark(req SurfsharkBenchmarkRequest) (*Surfsha
 		CountryCode:    best.CountryCode,
 		Location:       best.Location,
 		PubKey:         best.PubKey,
+		ResolvedIP:     best.ResolvedIP,
 		Load:           best.Load,
 	}
 	mtuObs := make([]map[string]any, 0, len(mtus))
@@ -1901,6 +2180,20 @@ func (s *SurfsharkService) SetupPerUserSmartRouting(req SurfsharkPerUserRequest)
 		ot, _ := r["outboundTag"].(string)
 		if _, exists := outIndexByTag[ot]; !exists {
 			return nil, common.NewErrorf("outbound tag %q not found in Xray config; save outbounds first", ot)
+		}
+	}
+
+	if creds, cErr := s.GetData(); cErr == nil && creds != nil && creds.ResolveDirectIP {
+		if cfg["dns"] == nil {
+			cfg["dns"] = map[string]any{
+				"servers": []string{
+					"https+local://94.140.14.14/dns-query",
+					"https+local://9.9.9.9/dns-query",
+					"https+local://1.1.1.1/dns-query",
+					"https+local://8.8.8.8/dns-query",
+				},
+				"queryStrategy": "UseIPv4",
+			}
 		}
 	}
 
