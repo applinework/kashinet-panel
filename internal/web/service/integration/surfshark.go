@@ -343,10 +343,18 @@ type SurfsharkConfPeer struct {
 	ResolvedIP     string `json:"resolvedIp,omitempty"`
 }
 
+// SurfsharkKeyEntry holds one WireGuard identity in the Multi-Key Pool.
+type SurfsharkKeyEntry struct {
+	Label      string `json:"label,omitempty"`
+	PrivateKey string `json:"privateKey"`
+	PublicKey  string `json:"publicKey"`
+}
+
 // SurfsharkCredentials holds the stored Surfshark WireGuard identity and mode.
 type SurfsharkCredentials struct {
 	PrivateKey         string                       `json:"privateKey"`
 	PublicKey          string                       `json:"publicKey"`
+	ExtraKeys          []SurfsharkKeyEntry          `json:"extraKeys,omitempty"`
 	Address            string                       `json:"address"`
 	DNS                []string                     `json:"dns"`
 	ConnectionMode     string                       `json:"connectionMode"` // tunneled | direct | hybrid
@@ -360,6 +368,66 @@ type SurfsharkCredentials struct {
 	HasKey             bool                         `json:"hasKey"`
 	UpdatedAt          int64                        `json:"updatedAt"`
 	ParsedPeers        []SurfsharkConfPeer          `json:"parsedPeers,omitempty"`
+}
+
+// KeyPool returns all unique valid WireGuard keys (Primary first, then ExtraKeys).
+func (c *SurfsharkCredentials) KeyPool() []SurfsharkKeyEntry {
+	if c == nil {
+		return nil
+	}
+	var pool []SurfsharkKeyEntry
+	seen := make(map[string]bool)
+	if !isPlaceholderWireGuardKey(c.PrivateKey) {
+		pub := strings.TrimSpace(c.PublicKey)
+		if pub == "" {
+			if p, err := wgutil.PublicKeyFromPrivate(c.PrivateKey); err == nil {
+				pub = p
+			}
+		}
+		if pub != "" {
+			seen[pub] = true
+		}
+		pool = append(pool, SurfsharkKeyEntry{
+			Label:      "Primary",
+			PrivateKey: strings.TrimSpace(c.PrivateKey),
+			PublicKey:  pub,
+		})
+	}
+	for _, ek := range c.ExtraKeys {
+		if isPlaceholderWireGuardKey(ek.PrivateKey) {
+			continue
+		}
+		pub := strings.TrimSpace(ek.PublicKey)
+		if pub == "" {
+			if p, err := wgutil.PublicKeyFromPrivate(ek.PrivateKey); err == nil {
+				pub = p
+			} else {
+				continue
+			}
+		}
+		if seen[pub] {
+			continue
+		}
+		seen[pub] = true
+		pool = append(pool, SurfsharkKeyEntry{
+			Label:      strings.TrimSpace(ek.Label),
+			PrivateKey: strings.TrimSpace(ek.PrivateKey),
+			PublicKey:  pub,
+		})
+	}
+	return pool
+}
+
+// PrivateKeyForIndex selects a dedicated key from the Multi-Key Pool in round-robin order.
+func (c *SurfsharkCredentials) PrivateKeyForIndex(i int) string {
+	pool := c.KeyPool()
+	if len(pool) == 0 {
+		return c.PrivateKey
+	}
+	if i < 0 {
+		i = 0
+	}
+	return pool[i%len(pool)].PrivateKey
 }
 
 // SurfsharkCluster represents a single WireGuard cluster from Surfshark's public API.
@@ -689,6 +757,11 @@ func (s *SurfsharkService) ParseAndSaveCredentialsWithOpts(input string, mode st
 		creds.AutoRotate = prev.AutoRotate
 		creds.YouTubeAdFree = prev.YouTubeAdFree
 		creds.ResolveDirectIP = prev.ResolveDirectIP
+		for _, ek := range prev.ExtraKeys {
+			if ek.PublicKey != creds.PublicKey {
+				creds.ExtraKeys = append(creds.ExtraKeys, ek)
+			}
+		}
 	}
 	if resolveDirectIP != nil {
 		creds.ResolveDirectIP = *resolveDirectIP
@@ -722,6 +795,57 @@ func (s *SurfsharkService) SetResolveDirectIP(enabled bool) (*SurfsharkCredentia
 		return nil, err
 	}
 	creds.ResolveDirectIP = enabled
+	raw, err := json.Marshal(creds)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.SetSurfshark(string(raw)); err != nil {
+		return nil, err
+	}
+	return creds, nil
+}
+
+// SaveKeyPool validates and persists extra WireGuard keys for Multi-Key Autopilot.
+func (s *SurfsharkService) SaveKeyPool(entries []SurfsharkKeyEntry) (*SurfsharkCredentials, error) {
+	creds, err := s.GetData()
+	if err != nil {
+		return nil, err
+	}
+	seen := make(map[string]bool)
+	if creds.HasKey && creds.PublicKey != "" {
+		seen[creds.PublicKey] = true
+	}
+	cleaned := make([]SurfsharkKeyEntry, 0, len(entries))
+	for i, e := range entries {
+		pk := strings.TrimSpace(e.PrivateKey)
+		if isPlaceholderWireGuardKey(pk) {
+			continue
+		}
+		pub, pErr := wgutil.PublicKeyFromPrivate(pk)
+		if pErr != nil {
+			return nil, common.NewErrorf("invalid WireGuard private key #%d: %v", i+1, pErr)
+		}
+		if seen[pub] {
+			continue
+		}
+		seen[pub] = true
+		label := strings.TrimSpace(e.Label)
+		if label == "" {
+			label = fmt.Sprintf("Key-%d", i+2)
+		}
+		cleaned = append(cleaned, SurfsharkKeyEntry{
+			Label:      label,
+			PrivateKey: pk,
+			PublicKey:  pub,
+		})
+	}
+	if !creds.HasKey && len(cleaned) > 0 {
+		creds.PrivateKey = cleaned[0].PrivateKey
+		creds.PublicKey = cleaned[0].PublicKey
+		creds.HasKey = true
+		cleaned = cleaned[1:]
+	}
+	creds.ExtraKeys = cleaned
 	raw, err := json.Marshal(creds)
 	if err != nil {
 		return nil, err
@@ -880,18 +1004,13 @@ func (s *SurfsharkService) RunAutoRotate() (*SurfsharkAutoRotateConfig, error) {
 		return nil, common.NewError("auto-rotate benchmark found no reachable Surfshark clusters; keeping existing config")
 	}
 	mtu := creds.RecommendedMTU
-	if mtu < 1280 || mtu > 1400 {
+	if mtu < 1280 || mtu > surfsharkDefaultMTU {
 		mtu = surfsharkDefaultMTU
-	}
-	if len(creds.IranServers) > 0 || creds.ConnectionMode == "tunneled" {
-		if mtu > surfsharkDefaultMTU {
-			mtu = surfsharkDefaultMTU
-		}
 	}
 	obs := make([]map[string]any, 0, len(winners))
 	countries := make([]SurfsharkCountryTarget, 0, len(winners))
 	tags := make([]string, 0, len(winners))
-	for _, w := range winners {
+	for i, w := range winners {
 		tag := SanitizeSurfsharkTag(w.ConnectionName)
 		cl := SurfsharkCluster{
 			ConnectionName: w.ConnectionName,
@@ -902,7 +1021,9 @@ func (s *SurfsharkService) RunAutoRotate() (*SurfsharkAutoRotateConfig, error) {
 			ResolvedIP:     w.ResolvedIP,
 			Load:           w.Load,
 		}
-		obs = append(obs, BuildWireGuardOutbound(creds, cl, tag, mtu, 25, false))
+		obCreds := *creds
+		obCreds.PrivateKey = creds.PrivateKeyForIndex(i)
+		obs = append(obs, BuildWireGuardOutbound(&obCreds, cl, tag, mtu, 25, false))
 		countries = append(countries, SurfsharkCountryTarget{
 			OutboundTag: tag,
 			CountryCode: w.CountryCode,
@@ -931,9 +1052,10 @@ func (s *SurfsharkService) RunAutoRotate() (*SurfsharkAutoRotateConfig, error) {
 	}
 
 	best := winners[0]
-	summary := fmt.Sprintf("Top %d updated (#1: %s %s — %dms, %.1f Mbps)", len(tags), best.CountryCode, best.Location, best.PingMs, best.DownloadMbps)
+	usedKeys := min(len(tags), max(1, len(creds.KeyPool())))
+	summary := fmt.Sprintf("Top %d updated (%d keys — #1: %s %s — %dms, %.1f Mbps)", len(tags), usedKeys, best.CountryCode, best.Location, best.PingMs, best.DownloadMbps)
 	if best.IranPingMs > 0 {
-		summary = fmt.Sprintf("Top %d updated (#1: %s %s — Iran %dms, Global %dms, %.1f Mbps)", len(tags), best.CountryCode, best.Location, best.IranPingMs, best.PingMs, best.DownloadMbps)
+		summary = fmt.Sprintf("Top %d updated (%d keys — #1: %s %s — Iran %dms, Global %dms, %.1f Mbps)", len(tags), usedKeys, best.CountryCode, best.Location, best.IranPingMs, best.PingMs, best.DownloadMbps)
 	}
 	creds.AutoRotate.LastRotateAt = time.Now().Unix()
 	creds.AutoRotate.LastRotateSummary = summary
@@ -1815,7 +1937,9 @@ func (s *SurfsharkService) RunBenchmark(req SurfsharkBenchmarkRequest) (*Surfsha
 		chunk := candidates[start:end]
 		outbounds := make([]map[string]any, 0, len(chunk))
 		for i, c := range chunk {
-			outbounds = append(outbounds, BuildWireGuardOutbound(creds, c, fmt.Sprintf("ss-bench-%d", start+i), baseMTU, 25, false))
+			obCreds := *creds
+			obCreds.PrivateKey = creds.PrivateKeyForIndex(start + i)
+			outbounds = append(outbounds, BuildWireGuardOutbound(&obCreds, c, fmt.Sprintf("ss-bench-%d", start+i), baseMTU, 25, false))
 		}
 		err = surfsharkBatchRunner(outbounds, nil, nil, 7*time.Second, func(clients map[string]*http.Client) error {
 			var wg sync.WaitGroup
@@ -1921,7 +2045,9 @@ func (s *SurfsharkService) RunBenchmark(req SurfsharkBenchmarkRequest) (*Surfsha
 					ResolvedIP:     sr.ResolvedIP,
 					Load:           sr.Load,
 				}
-				topObs = append(topObs, BuildWireGuardOutbound(creds, cl, fmt.Sprintf("ss-deep-%d", i), baseMTU, 25, false))
+				obCreds := *creds
+				obCreds.PrivateKey = creds.PrivateKeyForIndex(i)
+				topObs = append(topObs, BuildWireGuardOutbound(&obCreds, cl, fmt.Sprintf("ss-deep-%d", i), baseMTU, 25, false))
 			}
 			_ = surfsharkBatchRunner(topObs, nil, nil, 8*time.Second, func(clients map[string]*http.Client) error {
 				var wg sync.WaitGroup

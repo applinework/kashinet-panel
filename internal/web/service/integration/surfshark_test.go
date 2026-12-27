@@ -247,3 +247,29 @@ Endpoint = tr-ist.prod.surfshark.com:51820
 		t.Fatalf("expected embedded catalog to include TR and AL")
 	}
 }
+
+func TestSurfsharkMultiKeyPoolDistribution(t *testing.T) {
+	priv1, pub1, err := wgutil.GenerateWireguardKeypair()
+	if err != nil {
+		t.Fatalf("GenerateWireguardKeypair 1: %v", err)
+	}
+	priv2, pub2, err := wgutil.GenerateWireguardKeypair()
+	if err != nil {
+		t.Fatalf("GenerateWireguardKeypair 2: %v", err)
+	}
+	creds := &SurfsharkCredentials{
+		PrivateKey: priv1,
+		PublicKey:  pub1,
+		ExtraKeys: []SurfsharkKeyEntry{
+			{Label: "DupPrimary", PrivateKey: priv1, PublicKey: pub1},
+			{Label: "Key-2", PrivateKey: priv2, PublicKey: pub2},
+		},
+	}
+	pool := creds.KeyPool()
+	if len(pool) != 2 {
+		t.Fatalf("expected 2 unique keys in pool, got %d", len(pool))
+	}
+	if creds.PrivateKeyForIndex(0) != priv1 || creds.PrivateKeyForIndex(1) != priv2 || creds.PrivateKeyForIndex(2) != priv1 {
+		t.Fatalf("unexpected round-robin key distribution")
+	}
+}

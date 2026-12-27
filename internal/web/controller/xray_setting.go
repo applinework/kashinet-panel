@@ -457,6 +457,20 @@ func (a *XraySettingController) surfshark(c *gin.Context) {
 		resp, err = a.SurfsharkService.SaveAutoRotateConfig(cfg)
 	case "rotateNow":
 		resp, err = a.SurfsharkService.RunAutoRotate()
+	case "saveKeys":
+		var payload struct {
+			ExtraKeys []integration.SurfsharkKeyEntry `json:"extraKeys"`
+			Keys      []integration.SurfsharkKeyEntry `json:"keys"`
+		}
+		if bindErr := c.ShouldBindJSON(&payload); bindErr != nil {
+			err = bindErr
+			break
+		}
+		list := payload.ExtraKeys
+		if len(list) == 0 {
+			list = payload.Keys
+		}
+		resp, err = a.SurfsharkService.SaveKeyPool(list)
 	case "youtubeAdFree":
 		var req integration.SurfsharkYouTubeAdFreeRequest
 		if bindErr := c.ShouldBindJSON(&req); bindErr != nil {

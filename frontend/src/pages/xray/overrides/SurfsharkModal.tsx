@@ -186,9 +186,16 @@ function parseWireGuardConfFiles(texts: string[]): {
   return { realPrivateKey, hasPlaceholderKey, address, peers };
 }
 
+interface SurfsharkKeyEntry {
+  label?: string;
+  privateKey: string;
+  publicKey?: string;
+}
+
 interface SurfsharkData {
   privateKey?: string;
   publicKey?: string;
+  extraKeys?: SurfsharkKeyEntry[];
   address?: string;
   dns?: string[];
   connectionMode?: 'tunneled' | 'direct' | 'hybrid';
@@ -311,6 +318,40 @@ export default function SurfsharkModal({
   const [addingSelected, setAddingSelected] = useState<boolean>(false);
   const [generatedPubKey, setGeneratedPubKey] = useState<string>('');
   const [pendingConfPeers, setPendingConfPeers] = useState<SurfsharkConfPeer[]>([]);
+  const [extraKeyInput, setExtraKeyInput] = useState<string>('');
+  const [extraKeyLabel, setExtraKeyLabel] = useState<string>('');
+  const [keysSaving, setKeysSaving] = useState<boolean>(false);
+
+  const pickKeyForIndex = useCallback(
+    (idx: number): string => {
+      const pool = [
+        data?.privateKey || '',
+        ...(data?.extraKeys || []).map((k) => k.privateKey),
+      ].filter(Boolean);
+      if (pool.length === 0) return data?.privateKey || '';
+      return pool[idx % pool.length];
+    },
+    [data?.privateKey, data?.extraKeys],
+  );
+
+  const handleSaveExtraKeys = async (nextKeys: SurfsharkKeyEntry[]) => {
+    setKeysSaving(true);
+    try {
+      const res = await HttpUtil.post(
+        '/panel/api/xray/surfshark/saveKeys',
+        { extraKeys: nextKeys },
+        JSON_OPTS,
+      );
+      if (res?.success && res.obj) {
+        setData(res.obj as SurfsharkData);
+        messageApi.success(isFa ? 'استخر کلیدها ذخیره شد' : 'Multi-Key pool saved');
+      } else {
+        messageApi.error(res?.msg || 'Failed to save key pool');
+      }
+    } finally {
+      setKeysSaving(false);
+    }
+  };
 
   const [clusters, setClusters] = useState<SurfsharkCluster[]>([]);
   const [clustersLoading, setClustersLoading] = useState(false);
@@ -461,12 +502,12 @@ export default function SurfsharkModal({
         ipMap = res.obj as Record<string, string>;
       }
     }
-    const obs = peers.map((p) => ({
+    const obs = peers.map((p, idx) => ({
       tag: sanitizeTag(p.connectionName),
       protocol: 'wireguard',
       streamSettings: { sockopt: { domainStrategy: 'UseIPv4' } },
       settings: {
-        secretKey: privKey,
+        secretKey: idx === 0 ? privKey : pickKeyForIndex(idx),
         address: [addr || data?.address || '10.14.0.2/32'],
         mtu,
         noKernelTun: !(useKernelTun && data?.kernelTunSupported !== false),
@@ -666,6 +707,7 @@ export default function SurfsharkModal({
     cluster: SurfsharkCluster,
     mtuOverride?: number,
     resolvedIpOverride?: string,
+    secretKeyOverride?: string,
   ) => ({
     tag: sanitizeTag(cluster.connectionName),
     protocol: 'wireguard',
@@ -675,7 +717,7 @@ export default function SurfsharkModal({
       },
     },
     settings: {
-      secretKey: data?.privateKey || '',
+      secretKey: secretKeyOverride || data?.privateKey || '',
       address: [data?.address || '10.14.0.2/32'],
       mtu: mtuOverride ?? mtu,
       noKernelTun: !(useKernelTun && data?.kernelTunSupported !== false),
@@ -727,7 +769,7 @@ export default function SurfsharkModal({
         setAddingSelected(false);
       }
     }
-    const obs = chosen.map((c) => buildOutbound(c, undefined, ipMap[c.connectionName]));
+    const obs = chosen.map((c, idx) => buildOutbound(c, undefined, ipMap[c.connectionName], pickKeyForIndex(idx)));
     if (onAddMultipleWithBalancer) {
       onAddMultipleWithBalancer({
         outbounds: obs,
@@ -795,7 +837,7 @@ export default function SurfsharkModal({
     const count = Math.max(1, Math.min(balancerTopN, 50));
     const top = benchResult.serverResults.filter((s) => s.success).slice(0, count);
     if (top.length === 0) return;
-    const obs = top.map((s) => ({
+    const obs = top.map((s, idx) => ({
       tag: sanitizeTag(s.connectionName),
       protocol: 'wireguard',
       streamSettings: {
@@ -804,7 +846,7 @@ export default function SurfsharkModal({
         },
       },
       settings: {
-        secretKey: data.privateKey || '',
+        secretKey: pickKeyForIndex(idx),
         address: [data.address || '10.14.0.2/32'],
         mtu: benchResult.recommendedMtu || mtu,
         noKernelTun: !(useKernelTun && data.kernelTunSupported !== false),
@@ -868,12 +910,12 @@ export default function SurfsharkModal({
     if (!benchResult || !data?.privateKey || qualifiedPhoneServers.length === 0) return;
     const count = Math.max(1, Math.min(balancerTopN, qualifiedPhoneServers.length));
     const chosen = qualifiedPhoneServers.slice(0, count);
-    const obs = chosen.map((s) => ({
+    const obs = chosen.map((s, idx) => ({
       tag: sanitizeTag(s.connectionName),
       protocol: 'wireguard',
       streamSettings: { sockopt: { domainStrategy: 'UseIPv4' } },
       settings: {
-        secretKey: data.privateKey || '',
+        secretKey: pickKeyForIndex(idx),
         address: [data.address || '10.14.0.2/32'],
         mtu: benchResult.recommendedMtu || mtu,
         noKernelTun: !(useKernelTun && data.kernelTunSupported !== false),
@@ -1197,9 +1239,11 @@ export default function SurfsharkModal({
                   ? 'ترکیبی (هیبرید)'
                   : 'Hybrid'}
           </Tag>
-          {resolveDirectIp && (
-            <Tag color="gold">
-              {isFa ? 'حالت ایران: آی‌پی مستقیم DoH' : 'Iran DoH Direct IP'}
+          {data?.hasKey && (
+            <Tag color="geekblue">
+              {isFa
+                ? `استخر کلید: ${1 + (data.extraKeys?.length || 0)}`
+                : `Keys: ${1 + (data.extraKeys?.length || 0)}`}
             </Tag>
           )}
           {data?.youtubeAdFree?.enabled && (
@@ -1304,6 +1348,71 @@ export default function SurfsharkModal({
                     </Button>
                   )}
                 </Space>
+
+                <Card
+                  size="small"
+                  title={
+                    isFa
+                      ? 'استخر کلیدهای چندگانه (Multi-Key Pool — ۱ کلید اختصاصی به ازای هر تونل در اتوپایلوت)'
+                      : 'Multi-Key Pool (1 dedicated key per outbound in Autopilot & Balancer)'
+                  }
+                >
+                  <Space direction="vertical" style={{ width: '100%' }} size="small">
+                    <Space wrap>
+                      <Input
+                        placeholder={isFa ? 'نام (مثلاً Key-2)' : 'Label'}
+                        value={extraKeyLabel}
+                        onChange={(e) => setExtraKeyLabel(e.target.value)}
+                        style={{ width: 130 }}
+                      />
+                      <Input
+                        placeholder={isFa ? 'PrivateKey اضافی...' : 'Extra PrivateKey...'}
+                        value={extraKeyInput}
+                        onChange={(e) => setExtraKeyInput(e.target.value)}
+                        style={{ width: 280 }}
+                      />
+                      <Button
+                        icon={<PlusOutlined />}
+                        loading={keysSaving}
+                        onClick={() => {
+                          const pk = extraKeyInput.trim();
+                          if (!pk || isPlaceholderKey(pk)) return;
+                          const next: SurfsharkKeyEntry[] = [
+                            ...(data?.extraKeys || []),
+                            { label: extraKeyLabel.trim() || `Key-${(data?.extraKeys?.length || 0) + 2}`, privateKey: pk },
+                          ];
+                          setExtraKeyInput('');
+                          setExtraKeyLabel('');
+                          void handleSaveExtraKeys(next);
+                        }}
+                      >
+                        {isFa ? 'افزودن به استخر' : 'Add Key'}
+                      </Button>
+                    </Space>
+                    <Space wrap>
+                      {(data?.extraKeys || []).map((k, idx) => (
+                        <Tag
+                          key={`${k.publicKey || k.privateKey}-${idx}`}
+                          closable
+                          color="blue"
+                          onClose={() => {
+                            const next = (data?.extraKeys || []).filter((_, i) => i !== idx);
+                            void handleSaveExtraKeys(next);
+                          }}
+                        >
+                          {k.label || `Key-${idx + 2}`}: {(k.publicKey || k.privateKey).slice(0, 10)}…
+                        </Tag>
+                      ))}
+                      {!(data?.extraKeys && data.extraKeys.length > 0) && (
+                        <Text type="secondary" style={{ fontSize: 12 }}>
+                          {isFa
+                            ? 'کلیدهای اضافی را اینجا اضافه کنید تا اتوپایلوت و بالانسر به هر کشور یک کلید جدا اختصاص دهند.'
+                            : 'Add extra WireGuard keys so Autopilot assigns a dedicated key per exit.'}
+                        </Text>
+                      )}
+                    </Space>
+                  </Space>
+                </Card>
 
                 <Divider style={{ margin: '8px 0' }} />
 
