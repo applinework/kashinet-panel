@@ -1585,7 +1585,7 @@ func ensureInboundAntiTimeout(base *model.Inbound) {
 		return
 	}
 	db := database.GetDB()
-	sniffJSON := `{"enabled":true,"destOverride":["http","tls","quic","fakedns"],"metadataOnly":false,"routeOnly":true}`
+	sniffJSON := `{"enabled":true,"destOverride":["http","tls","quic","fakedns"],"metadataOnly":false,"routeOnly":false}`
 	if strings.TrimSpace(base.Sniffing) != sniffJSON {
 		_ = db.Model(base).Update("sniffing", sniffJSON).Error
 	}
@@ -1953,6 +1953,7 @@ func (s *SurfsharkService) SetupPerUserSmartRouting(req SurfsharkPerUserRequest)
 
 	var apiRules []any
 	var blockRules []any
+	var geoipPrivateRules []any
 	var otherRules []any
 	for _, er := range existingRules {
 		m, ok := er.(map[string]any)
@@ -1978,6 +1979,19 @@ func (s *SurfsharkService) SetupPerUserSmartRouting(req SurfsharkPerUserRequest)
 			}
 		}
 		if outStr, _ := m["outboundTag"].(string); outStr == "blocked" {
+			if ips, ok := m["ip"].([]any); ok {
+				hasGeoPrivate := false
+				for _, v := range ips {
+					if vs, _ := v.(string); strings.EqualFold(vs, "geoip:private") {
+						hasGeoPrivate = true
+						break
+					}
+				}
+				if hasGeoPrivate {
+					geoipPrivateRules = append(geoipPrivateRules, er)
+					continue
+				}
+			}
 			blockRules = append(blockRules, er)
 			continue
 		}
@@ -1989,7 +2003,7 @@ func (s *SurfsharkService) SetupPerUserSmartRouting(req SurfsharkPerUserRequest)
 		otherRules = append(otherRules, er)
 	}
 
-	filtered := make([]any, 0, len(apiRules)+len(blockRules)+len(routes)+len(otherRules)+4)
+	filtered := make([]any, 0, len(apiRules)+len(blockRules)+len(geoipPrivateRules)+len(routes)+len(otherRules)+5)
 	filtered = append(filtered, apiRules...)
 	if blockQuic {
 		filtered = append(filtered, map[string]any{
@@ -2000,6 +2014,11 @@ func (s *SurfsharkService) SetupPerUserSmartRouting(req SurfsharkPerUserRequest)
 		})
 	}
 	filtered = append(filtered, blockRules...)
+	filtered = append(filtered, map[string]any{
+		"type":        "field",
+		"ip":          []string{"10.0.0.0/8", "127.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"},
+		"outboundTag": "blocked",
+	})
 	for _, r := range routes {
 		filtered = append(filtered, r)
 	}
@@ -2034,6 +2053,8 @@ func (s *SurfsharkService) SetupPerUserSmartRouting(req SurfsharkPerUserRequest)
 			})
 		}
 	}
+	// Keep geoip:private below surfshark-auto so 198.18.0.0/15 FakeIP clients are never blackholed.
+	filtered = append(filtered, geoipPrivateRules...)
 	routing["rules"] = filtered
 
 	updatedTpl, err := json.MarshalIndent(cfg, "", "  ")
