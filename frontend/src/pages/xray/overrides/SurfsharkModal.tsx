@@ -33,7 +33,7 @@ import {
   UploadOutlined,
 } from '@ant-design/icons';
 
-import { HttpUtil } from '@/utils';
+import { HttpUtil, Wireguard } from '@/utils';
 import { countryFlag } from '../outbounds/outbounds-tab-helpers';
 import './SurfsharkModal.css';
 
@@ -108,6 +108,83 @@ interface SurfsharkYouTubeAdFreeConfig {
 }
 
 const AD_FREE_YT_CODES = ['AL', 'MD', 'BS', 'KH', 'MN', 'MO'];
+
+interface SurfsharkConfPeer {
+  publicKey: string;
+  endpoint: string;
+  connectionName: string;
+  countryCode?: string;
+  resolvedIp?: string;
+}
+
+function isPlaceholderKey(val: string): boolean {
+  const s = val.trim().toLowerCase();
+  if (!s) return true;
+  return s.includes('<') || s.includes('>') || s.includes('insert') || s.includes('private_key');
+}
+
+function parseWireGuardConfFiles(texts: string[]): {
+  realPrivateKey: string;
+  hasPlaceholderKey: boolean;
+  address: string;
+  peers: SurfsharkConfPeer[];
+} {
+  let realPrivateKey = '';
+  let hasPlaceholderKey = false;
+  let address = '';
+  const peers: SurfsharkConfPeer[] = [];
+  const seen = new Set<string>();
+  for (const text of texts) {
+    let section: 'none' | 'interface' | 'peer' = 'none';
+    let curPeer: Partial<SurfsharkConfPeer> = {};
+    const flushPeer = () => {
+      if (curPeer.publicKey && curPeer.connectionName && !seen.has(curPeer.connectionName)) {
+        seen.add(curPeer.connectionName);
+        peers.push({
+          publicKey: curPeer.publicKey,
+          connectionName: curPeer.connectionName,
+          endpoint: curPeer.endpoint || `${curPeer.connectionName}:51820`,
+          countryCode: curPeer.countryCode,
+        });
+      }
+      curPeer = {};
+    };
+    for (const rawLine of text.split(/\r?\n/)) {
+      const line = rawLine.trim();
+      if (!line || line.startsWith('#')) continue;
+      if (line.startsWith('[')) {
+        if (section === 'peer') flushPeer();
+        const low = line.toLowerCase();
+        section = low === '[peer]' ? 'peer' : low === '[interface]' ? 'interface' : 'none';
+        continue;
+      }
+      const eq = line.indexOf('=');
+      if (eq < 0) continue;
+      const key = line.slice(0, eq).trim().toLowerCase();
+      const val = line.slice(eq + 1).trim();
+      if (section === 'interface') {
+        if (key === 'privatekey') {
+          if (isPlaceholderKey(val)) hasPlaceholderKey = true;
+          else if (!realPrivateKey) realPrivateKey = val;
+        } else if (key === 'address' && !address) {
+          address = val;
+        }
+      } else if (section === 'peer') {
+        if (key === 'publickey') {
+          curPeer.publicKey = val;
+        } else if (key === 'endpoint') {
+          const host = val.split(':')[0].trim();
+          curPeer.connectionName = host;
+          curPeer.endpoint = val.includes(':') ? val : `${host}:51820`;
+          const prefix = host.split('-')[0];
+          if (prefix && prefix.length === 2) curPeer.countryCode = prefix.toUpperCase();
+        }
+      }
+    }
+    if (section === 'peer') flushPeer();
+  }
+  return { realPrivateKey, hasPlaceholderKey, address, peers };
+}
 
 interface SurfsharkData {
   privateKey?: string;
@@ -232,6 +309,8 @@ export default function SurfsharkModal({
   const [useKernelTun, setUseKernelTun] = useState<boolean>(true);
   const [resolveDirectIp, setResolveDirectIp] = useState<boolean>(false);
   const [addingSelected, setAddingSelected] = useState<boolean>(false);
+  const [generatedPubKey, setGeneratedPubKey] = useState<string>('');
+  const [pendingConfPeers, setPendingConfPeers] = useState<SurfsharkConfPeer[]>([]);
 
   const [clusters, setClusters] = useState<SurfsharkCluster[]>([]);
   const [clustersLoading, setClustersLoading] = useState(false);
@@ -368,8 +447,66 @@ export default function SurfsharkModal({
     void loadInbounds();
   }, [open, loadAccount, loadClusters, loadInbounds]);
 
+  const addConfPeersAsOutbounds = async (peers: SurfsharkConfPeer[], privKey: string, addr?: string) => {
+    if (!peers.length || !privKey) return;
+    let ipMap: Record<string, string> = {};
+    if (resolveDirectIp) {
+      const res = await HttpUtil.post(
+        '/panel/api/xray/surfshark/resolveIps',
+        { connectionNames: peers.map((p) => p.connectionName) },
+        JSON_OPTS,
+      );
+      if (res?.success && res.obj && typeof res.obj === 'object') {
+        ipMap = res.obj as Record<string, string>;
+      }
+    }
+    const obs = peers.map((p) => ({
+      tag: sanitizeTag(p.connectionName),
+      protocol: 'wireguard',
+      targetStrategy: 'ForceIPv4',
+      streamSettings: { sockopt: { domainStrategy: 'UseIPv4' } },
+      settings: {
+        secretKey: privKey,
+        address: [addr || data?.address || '10.14.0.2/32'],
+        mtu,
+        noKernelTun: !(useKernelTun && data?.kernelTunSupported !== false),
+        peers: [
+          {
+            endpoint: `${ipMap[p.connectionName] || p.resolvedIp || p.connectionName}:51820`,
+            publicKey: p.publicKey,
+            allowedIPs: ['0.0.0.0/0'],
+            keepAlive,
+          },
+        ],
+      },
+    }));
+    if (onAddMultipleWithBalancer) {
+      onAddMultipleWithBalancer({
+        outbounds: obs,
+        balancerTag: 'surfshark-auto',
+        createBalancer: obs.length > 1,
+      });
+    } else {
+      obs.forEach((ob) => onAddOutbound(ob));
+    }
+    messageApi.success(
+      isFa
+        ? `${obs.length} کشور از فایل .conf با موفقیت به اوت‌باندها اضافه شد!`
+        : `Added ${obs.length} peer(s) from .conf file to outbounds!`,
+    );
+  };
+
   const handleSaveKey = async () => {
-    if (!keyInput.trim() && !data?.hasKey) {
+    const candidate = keyInput.trim();
+    if (candidate && isPlaceholderKey(candidate) && !data?.hasKey) {
+      messageApi.warning(
+        isFa
+          ? 'عبارت <insert_your_private_key_here> کلید واقعی نیست! کلید خصوصی خود را وارد کنید یا «ساخت جفت‌کلید جدید» را بزنید.'
+          : 'Placeholder key detected. Enter your real WireGuard PrivateKey or click Generate Keypair.',
+      );
+      return;
+    }
+    if (!candidate && !data?.hasKey) {
       messageApi.warning(
         isFa ? 'لطفاً PrivateKey یا فایل .conf را وارد کنید' : 'Enter PrivateKey or .conf content',
       );
@@ -378,19 +515,25 @@ export default function SurfsharkModal({
     setLoading(true);
     try {
       const payload = {
-        key: keyInput.trim() || data?.privateKey || '',
+        key: candidate || data?.privateKey || '',
         connectionMode: mode,
         resolveDirectIp,
       };
       const res = await HttpUtil.post('/panel/api/xray/surfshark/setKey', payload, JSON_OPTS);
       if (res?.success && res.obj) {
-        const saved = res.obj as SurfsharkData;
+        const saved = res.obj as SurfsharkData & { parsedPeers?: SurfsharkConfPeer[] };
         setData(saved);
         setMtu(saved.recommendedMtu || defaultMtuForMode(mode));
         setKeyInput('');
+        setGeneratedPubKey('');
         messageApi.success(
           isFa ? 'اطلاعات سورف‌شارک ذخیره شد' : 'Surfshark credentials saved successfully',
         );
+        const peersToAdd = pendingConfPeers.length > 0 ? pendingConfPeers : saved.parsedPeers || [];
+        if (peersToAdd.length > 0 && saved.privateKey) {
+          await addConfPeersAsOutbounds(peersToAdd, saved.privateKey, saved.address);
+          setPendingConfPeers([]);
+        }
       } else {
         messageApi.error(res?.msg || 'Failed to save key');
       }
@@ -412,19 +555,83 @@ export default function SurfsharkModal({
     }
   };
 
-  const handleConfUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    const reader = new FileReader();
-    reader.onload = () => {
-      const text = typeof reader.result === 'string' ? reader.result : '';
-      if (text) {
-        setKeyInput(text);
-        messageApi.info(isFa ? 'فایل .conf خوانده شد؛ ذخیره را بزنید' : '.conf loaded — click Save');
-      }
-    };
-    reader.readAsText(file);
+  const handleConfUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = e.target.files ? Array.from(e.target.files) : [];
     e.target.value = '';
+    if (files.length === 0) return;
+    const texts = await Promise.all(files.map((f) => f.text()));
+    const parsed = parseWireGuardConfFiles(texts);
+
+    if (parsed.peers.length > 0) {
+      setClusters((prev) => {
+        const existing = new Set(prev.map((c) => c.connectionName.toLowerCase()));
+        const additions: SurfsharkCluster[] = [];
+        for (const p of parsed.peers) {
+          if (!existing.has(p.connectionName.toLowerCase())) {
+            existing.add(p.connectionName.toLowerCase());
+            additions.push({
+              id: p.connectionName,
+              country: p.countryCode || p.connectionName,
+              countryCode: p.countryCode || 'XX',
+              region: 'Imported',
+              location: p.connectionName.split('.')[0] || p.connectionName,
+              connectionName: p.connectionName,
+              endpoint: p.endpoint,
+              pubKey: p.publicKey,
+              load: 0,
+            });
+          }
+        }
+        return additions.length > 0 ? [...additions, ...prev] : prev;
+      });
+      setSelectedNames((prev) => [
+        ...new Set([...prev, ...parsed.peers.map((p) => p.connectionName)]),
+      ]);
+    }
+
+    const activeKey =
+      parsed.realPrivateKey ||
+      (!isPlaceholderKey(keyInput) ? keyInput.trim() : '') ||
+      data?.privateKey ||
+      '';
+
+    if (activeKey && parsed.peers.length > 0) {
+      if (parsed.realPrivateKey) {
+        setLoading(true);
+        try {
+          const res = await HttpUtil.post(
+            '/panel/api/xray/surfshark/setKey',
+            { key: texts[0], connectionMode: mode, resolveDirectIp },
+            JSON_OPTS,
+          );
+          if (res?.success && res.obj) {
+            setData(res.obj as SurfsharkData);
+          }
+        } finally {
+          setLoading(false);
+        }
+      }
+      await addConfPeersAsOutbounds(parsed.peers, activeKey, parsed.address);
+      setPendingConfPeers([]);
+      return;
+    }
+
+    if (parsed.realPrivateKey) {
+      setKeyInput(parsed.realPrivateKey);
+      messageApi.info(isFa ? 'فایل .conf خوانده شد؛ ذخیره را بزنید' : '.conf loaded — click Save');
+      return;
+    }
+
+    if (parsed.hasPlaceholderKey || parsed.peers.length > 0) {
+      setPendingConfPeers(parsed.peers);
+      setActiveTab('account');
+      const names = parsed.peers.map((p) => p.connectionName.split('.')[0]).join(', ');
+      messageApi.warning(
+        isFa
+          ? `فایل کشور (${names || 'Peer'}) خوانده شد، اما کلید خصوصی ندارد (<insert_your_private_key_here>). کلید را وارد یا تولید کنید و ذخیره را بزنید.`
+          : `Loaded ${parsed.peers.length} peer(s) (${names}), but .conf has a placeholder PrivateKey. Enter or generate your key, then click Save.`,
+      );
+    }
   };
 
   const handleToggleResolveDirectIp = async (next: boolean) => {
@@ -1031,10 +1238,22 @@ export default function SurfsharkModal({
                 <input
                   ref={fileInputRef}
                   type="file"
+                  multiple
                   accept=".conf,.txt"
                   style={{ display: 'none' }}
-                  onChange={handleConfUpload}
+                  onChange={(e) => void handleConfUpload(e)}
                 />
+                {pendingConfPeers.length > 0 && (
+                  <Alert
+                    type="warning"
+                    showIcon
+                    message={
+                      isFa
+                        ? `فایل کشور (${pendingConfPeers.map((p) => p.connectionName.split('.')[0]).join(', ')}) آماده است، اما فایل شما عبارت <insert_your_private_key_here> داشت. کلید خصوصی ۴۴ کاراکتری خود را وارد کنید (یا «ساخت جفت‌کلید جدید» را بزنید و PublicKey را در سایت سورف‌شارک ثبت کنید) و سپس «ذخیره کلید» را بزنید تا کشورها خودکار اضافه شوند.`
+                        : `${pendingConfPeers.length} peer(s) queued (${pendingConfPeers.map((p) => p.connectionName.split('.')[0]).join(', ')}), waiting for a real WireGuard PrivateKey.`
+                    }
+                  />
+                )}
                 <Input.TextArea
                   rows={4}
                   value={keyInput}
@@ -1047,9 +1266,31 @@ export default function SurfsharkModal({
                       : 'PrivateKey=...  (or full [Interface] .conf)'
                   }
                 />
+                {(generatedPubKey || data?.publicKey) && (
+                  <Input
+                    readOnly
+                    addonBefore="PublicKey"
+                    value={generatedPubKey || data?.publicKey || ''}
+                  />
+                )}
                 <Space wrap>
                   <Button icon={<UploadOutlined />} onClick={() => fileInputRef.current?.click()}>
                     {isFa ? 'آپلود فایل .conf' : 'Upload .conf'}
+                  </Button>
+                  <Button
+                    icon={<ReloadOutlined />}
+                    onClick={() => {
+                      const pair = Wireguard.generateKeypair();
+                      setKeyInput(pair.privateKey);
+                      setGeneratedPubKey(pair.publicKey);
+                      messageApi.info(
+                        isFa
+                          ? 'جفت‌کلید ساخته شد! PublicKey را در سایت سورف‌شارک ثبت کنید و سپس ذخیره را بزنید.'
+                          : 'Keypair generated! Register the PublicKey in Surfshark, then click Save.',
+                      );
+                    }}
+                  >
+                    {isFa ? 'ساخت جفت‌کلید جدید' : 'Generate Keypair'}
                   </Button>
                   <Button
                     type="primary"
@@ -1163,6 +1404,12 @@ export default function SurfsharkModal({
                       onChange={(e) => setSearch(e.target.value)}
                       style={{ width: 220 }}
                     />
+                    <Button
+                      icon={<UploadOutlined />}
+                      onClick={() => fileInputRef.current?.click()}
+                    >
+                      {isFa ? 'آپلود فایل .conf کشورها' : 'Import .conf'}
+                    </Button>
                     <Button
                       icon={<ReloadOutlined />}
                       loading={clustersLoading}

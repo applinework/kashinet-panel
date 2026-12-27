@@ -3,6 +3,7 @@ package integration
 import (
 	"context"
 	"crypto/tls"
+	_ "embed"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -44,6 +45,9 @@ const (
 )
 
 var (
+	//go:embed surfshark_clusters_fallback.json
+	surfsharkEmbeddedClustersJSON []byte
+
 	surfsharkYouTubeAdFreeCountries = []string{"AL", "MD", "BS", "KH", "MN", "MO"}
 	surfsharkDefaultDNS             = []string{"162.252.172.57", "149.154.159.92"}
 	surfsharkAPIBase                = "https://api.surfshark.com"
@@ -301,6 +305,15 @@ type SurfsharkYouTubeAdFreeRequest struct {
 	CountryCodes   []string `json:"countryCodes"`
 }
 
+// SurfsharkConfPeer represents a [Peer] entry parsed from a WireGuard .conf file.
+type SurfsharkConfPeer struct {
+	PublicKey      string `json:"publicKey"`
+	Endpoint       string `json:"endpoint"`
+	ConnectionName string `json:"connectionName"`
+	CountryCode    string `json:"countryCode,omitempty"`
+	ResolvedIP     string `json:"resolvedIp,omitempty"`
+}
+
 // SurfsharkCredentials holds the stored Surfshark WireGuard identity and mode.
 type SurfsharkCredentials struct {
 	PrivateKey         string                       `json:"privateKey"`
@@ -317,6 +330,7 @@ type SurfsharkCredentials struct {
 	KernelTunSupported bool                         `json:"kernelTunSupported"`
 	HasKey             bool                         `json:"hasKey"`
 	UpdatedAt          int64                        `json:"updatedAt"`
+	ParsedPeers        []SurfsharkConfPeer          `json:"parsedPeers,omitempty"`
 }
 
 // SurfsharkCluster represents a single WireGuard cluster from Surfshark's public API.
@@ -468,8 +482,81 @@ func normalizeSurfsharkAddress(addr string) string {
 	return first
 }
 
+func isPlaceholderWireGuardKey(val string) bool {
+	s := strings.ToLower(strings.TrimSpace(val))
+	if s == "" {
+		return true
+	}
+	return strings.Contains(s, "<") || strings.Contains(s, ">") || strings.Contains(s, "insert") || strings.Contains(s, "private_key")
+}
+
+// ParseSurfsharkConfPeers extracts [Peer] blocks from a WireGuard .conf payload.
+func ParseSurfsharkConfPeers(input string) []SurfsharkConfPeer {
+	var peers []SurfsharkConfPeer
+	var cur *SurfsharkConfPeer
+	flush := func() {
+		if cur != nil && (cur.Endpoint != "" || cur.ConnectionName != "") && cur.PublicKey != "" {
+			if cur.Endpoint == "" {
+				cur.Endpoint = fmt.Sprintf("%s:%d", cur.ConnectionName, surfsharkDefaultPort)
+			}
+			peers = append(peers, *cur)
+		}
+		cur = nil
+	}
+	for line := range strings.SplitSeq(input, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		if strings.HasPrefix(line, "[") {
+			if strings.EqualFold(line, "[peer]") {
+				flush()
+				cur = &SurfsharkConfPeer{}
+			} else {
+				flush()
+			}
+			continue
+		}
+		if cur == nil {
+			continue
+		}
+		k, v, ok := strings.Cut(line, "=")
+		if !ok {
+			continue
+		}
+		key := strings.ToLower(strings.TrimSpace(k))
+		val := strings.TrimSpace(v)
+		switch key {
+		case "publickey":
+			cur.PublicKey = val
+		case "endpoint":
+			host := val
+			if h, _, err := net.SplitHostPort(val); err == nil && strings.TrimSpace(h) != "" {
+				host = strings.TrimSpace(h)
+				cur.Endpoint = val
+			} else {
+				host = strings.Trim(strings.TrimSpace(val), "[]")
+				cur.Endpoint = fmt.Sprintf("%s:%d", host, surfsharkDefaultPort)
+			}
+			cur.ConnectionName = host
+			if cc, _, ok := strings.Cut(host, "-"); ok && len(cc) == 2 {
+				cur.CountryCode = strings.ToUpper(cc)
+			}
+		}
+	}
+	flush()
+	return peers
+}
+
 // ParseSurfsharkInput accepts either a full WireGuard .conf file or a raw base64 PrivateKey.
 func ParseSurfsharkInput(input string, mode string) (*SurfsharkCredentials, error) {
+	return ParseSurfsharkInputWithFallback(input, mode, "")
+}
+
+// ParseSurfsharkInputWithFallback parses a WireGuard .conf or raw PrivateKey,
+// falling back to fallbackPrivateKey when the .conf contains a placeholder key
+// such as "<insert_your_private_key_here>".
+func ParseSurfsharkInputWithFallback(input string, mode string, fallbackPrivateKey string) (*SurfsharkCredentials, error) {
 	trimmed := strings.TrimSpace(input)
 	if trimmed == "" {
 		return nil, common.NewError("Surfshark WireGuard private key or .conf content is required")
@@ -484,10 +571,18 @@ func ParseSurfsharkInput(input string, mode string) (*SurfsharkCredentials, erro
 		UpdatedAt:          time.Now().Unix(),
 	}
 
-	if strings.Contains(trimmed, "[Interface]") || strings.Contains(trimmed, "PrivateKey") {
+	if strings.Contains(trimmed, "[Interface]") || strings.Contains(trimmed, "[Peer]") || strings.Contains(trimmed, "PrivateKey") {
+		inPeerSection := false
 		for line := range strings.SplitSeq(trimmed, "\n") {
 			line = strings.TrimSpace(line)
-			if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, "[") {
+			if line == "" || strings.HasPrefix(line, "#") {
+				continue
+			}
+			if strings.HasPrefix(line, "[") {
+				inPeerSection = strings.EqualFold(line, "[peer]")
+				continue
+			}
+			if inPeerSection {
 				continue
 			}
 			k, v, ok := strings.Cut(line, "=")
@@ -498,7 +593,9 @@ func ParseSurfsharkInput(input string, mode string) (*SurfsharkCredentials, erro
 			val := strings.TrimSpace(v)
 			switch key {
 			case "privatekey":
-				creds.PrivateKey = val
+				if !isPlaceholderWireGuardKey(val) {
+					creds.PrivateKey = val
+				}
 			case "address":
 				creds.Address = normalizeSurfsharkAddress(val)
 			case "dns":
@@ -518,8 +615,16 @@ func ParseSurfsharkInput(input string, mode string) (*SurfsharkCredentials, erro
 				}
 			}
 		}
-	} else {
+		creds.ParsedPeers = ParseSurfsharkConfPeers(trimmed)
+	} else if !isPlaceholderWireGuardKey(trimmed) {
 		creds.PrivateKey = trimmed
+	}
+
+	if isPlaceholderWireGuardKey(creds.PrivateKey) && !isPlaceholderWireGuardKey(fallbackPrivateKey) {
+		creds.PrivateKey = strings.TrimSpace(fallbackPrivateKey)
+	}
+	if isPlaceholderWireGuardKey(creds.PrivateKey) {
+		return nil, common.NewError("در فایل .conf کلید خصوصی واقعی وجود ندارد (<insert_your_private_key_here>). ابتدا کلید خصوصی خود را وارد کنید یا با دکمه «ساخت جفت‌کلید جدید» کلید بسازید و PublicKey آن را در سایت سورف‌شارک ثبت کنید")
 	}
 
 	pub, err := wgutil.PublicKeyFromPrivate(creds.PrivateKey)
@@ -540,11 +645,16 @@ func (s *SurfsharkService) ParseAndSaveCredentials(input string, mode string) (*
 // ParseAndSaveCredentialsWithOpts behaves like ParseAndSaveCredentials and
 // optionally updates ResolveDirectIP when provided.
 func (s *SurfsharkService) ParseAndSaveCredentialsWithOpts(input string, mode string, resolveDirectIP *bool) (*SurfsharkCredentials, error) {
-	creds, err := ParseSurfsharkInput(input, mode)
+	prev, gErr := s.GetData()
+	prevKey := ""
+	if gErr == nil && prev != nil {
+		prevKey = prev.PrivateKey
+	}
+	creds, err := ParseSurfsharkInputWithFallback(input, mode, prevKey)
 	if err != nil {
 		return nil, err
 	}
-	if prev, gErr := s.GetData(); gErr == nil && prev != nil {
+	if gErr == nil && prev != nil {
 		creds.IranServerAddr = prev.IranServerAddr
 		creds.IranServers = prev.IranServers
 		creds.AutoRotate = prev.AutoRotate
@@ -554,7 +664,19 @@ func (s *SurfsharkService) ParseAndSaveCredentialsWithOpts(input string, mode st
 	if resolveDirectIP != nil {
 		creds.ResolveDirectIP = *resolveDirectIP
 	}
-	raw, err := json.Marshal(creds)
+	if creds.ResolveDirectIP && len(creds.ParsedPeers) > 0 {
+		hosts := make([]string, len(creds.ParsedPeers))
+		for i, p := range creds.ParsedPeers {
+			hosts[i] = p.ConnectionName
+		}
+		ipMap := ResolveSurfsharkHostsMap(hosts)
+		for i := range creds.ParsedPeers {
+			creds.ParsedPeers[i].ResolvedIP = ipMap[creds.ParsedPeers[i].ConnectionName]
+		}
+	}
+	toSave := *creds
+	toSave.ParsedPeers = nil
+	raw, err := json.Marshal(&toSave)
 	if err != nil {
 		return nil, err
 	}
@@ -1073,6 +1195,10 @@ func (s *SurfsharkService) GetClusters(forceRefresh bool) ([]SurfsharkCluster, e
 				body, err = fetchClusters(apiIP)
 			}
 		}
+	}
+	if (err != nil || len(body) == 0) && isProdAPI && len(surfsharkEmbeddedClustersJSON) > 0 {
+		body = surfsharkEmbeddedClustersJSON
+		err = nil
 	}
 	if err != nil {
 		return nil, err

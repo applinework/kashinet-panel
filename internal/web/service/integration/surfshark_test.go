@@ -189,3 +189,53 @@ func TestResolveSurfsharkHostIPRejectsPoisonAndResolvesCleanIP(t *testing.T) {
 		t.Fatalf("expected direct IP endpoint 185.104.184.203:51820, got %v", peers[0]["endpoint"])
 	}
 }
+
+func TestParseSurfsharkConfPlaceholderKeyAndEmbeddedCatalog(t *testing.T) {
+	placeholderConf := `#
+[Interface]
+Address = 10.14.0.2/16
+PrivateKey = <insert_your_private_key_here>
+DNS = 162.252.172.57, 149.154.159.92
+[Peer]
+PublicKey = sF/TlxU9XaDN3QQBT/lu2Pw9qpD3XpDqLBfInBtff2A=
+AllowedIPs = 0.0.0.0/0
+Endpoint = tr-ist.prod.surfshark.com:51820
+`
+	if _, err := ParseSurfsharkInput(placeholderConf, "tunneled"); err == nil {
+		t.Fatalf("expected error when .conf has placeholder key and no fallback")
+	}
+	priv, pub, err := wgutil.GenerateWireguardKeypair()
+	if err != nil {
+		t.Fatalf("GenerateWireguardKeypair: %v", err)
+	}
+	creds, err := ParseSurfsharkInputWithFallback(placeholderConf, "tunneled", priv)
+	if err != nil {
+		t.Fatalf("expected fallback key parse to succeed: %v", err)
+	}
+	if creds.PublicKey != pub {
+		t.Fatalf("expected public key %q, got %q", pub, creds.PublicKey)
+	}
+	if len(creds.ParsedPeers) != 1 || creds.ParsedPeers[0].ConnectionName != "tr-ist.prod.surfshark.com" || creds.ParsedPeers[0].CountryCode != "TR" {
+		t.Fatalf("unexpected parsed peers: %+v", creds.ParsedPeers)
+	}
+
+	var embedded []SurfsharkCluster
+	if err := json.Unmarshal(surfsharkEmbeddedClustersJSON, &embedded); err != nil {
+		t.Fatalf("unmarshal embedded clusters: %v", err)
+	}
+	if len(embedded) < 100 {
+		t.Fatalf("expected >= 100 embedded clusters, got %d", len(embedded))
+	}
+	hasTR, hasAL := false, false
+	for _, c := range embedded {
+		if c.CountryCode == "TR" {
+			hasTR = true
+		}
+		if c.CountryCode == "AL" {
+			hasAL = true
+		}
+	}
+	if !hasTR || !hasAL {
+		t.Fatalf("expected embedded catalog to include TR and AL")
+	}
+}
