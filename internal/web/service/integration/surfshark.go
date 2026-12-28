@@ -11,6 +11,7 @@ import (
 	"math"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"net/url"
 	"regexp"
 	"slices"
@@ -1645,7 +1646,7 @@ func selectBenchmarkCandidates(all []SurfsharkCluster, req SurfsharkBenchmarkReq
 		}
 	}
 
-	preferred := []string{"TR", "BG", "DE", "NL", "FI", "GB", "AE", "FR", "SE", "AT"}
+	preferred := []string{"DE", "NL", "AT", "FR", "CH", "BE", "IT", "TR", "BG", "AE"}
 	prefSet := make(map[string]bool, len(preferred))
 	for _, cc := range preferred {
 		prefSet[cc] = true
@@ -1757,10 +1758,9 @@ func normalizeIranTarget(raw string) (host string, port string) {
 	return strings.Trim(strings.TrimSpace(s), "[]"), ""
 }
 
-// measureIranRTT measures real upstream HTTP/TLS round-trip latency through the
-// Surfshark proxy client to the user's Iran server IP/host. Loopback SOCKS5
-// CONNECT timing is intentionally avoided because Xray replies locally before
-// the remote WireGuard handshake finishes.
+// measureIranRTT measures real 1-RTT latency through the Surfshark proxy client
+// to the user's Iran server IP/host without triggering nginx-pro SNI forwarding
+// (no www.speedtest.net SNI) and without counting stacked TCP+TLS cold handshakes.
 func measureIranRTT(client *http.Client, iranAddr string) int64 {
 	host, port := normalizeIranTarget(iranAddr)
 	if host == "" || isPrivateIranHost(host) {
@@ -1772,7 +1772,7 @@ func measureIranRTT(client *http.Client, iranAddr string) int64 {
 	}
 
 	clonedTr := baseTr.Clone()
-	clonedTr.TLSClientConfig = &tls.Config{InsecureSkipVerify: true, ServerName: "www.speedtest.net"}
+	clonedTr.TLSClientConfig = &tls.Config{InsecureSkipVerify: true}
 	probeClient := &http.Client{
 		Transport: clonedTr,
 		Timeout:   3500 * time.Millisecond,
@@ -1785,18 +1785,33 @@ func measureIranRTT(client *http.Client, iranAddr string) int64 {
 	var urls []string
 	if port != "" {
 		urls = []string{
+			fmt.Sprintf("http://%s:80/", host),
 			fmt.Sprintf("https://%s:%s/", host, port),
 			fmt.Sprintf("https://%s:443/", host),
-			fmt.Sprintf("http://%s:80/", host),
 		}
 	} else {
 		urls = []string{
-			fmt.Sprintf("https://%s:443/", host),
 			fmt.Sprintf("http://%s:80/", host),
+			fmt.Sprintf("https://%s:443/", host),
 		}
 	}
+	var best int64
 	for _, u := range urls {
-		ctx, cancel := context.WithTimeout(context.Background(), 3500*time.Millisecond)
+		isHTTPS := strings.HasPrefix(u, "https://")
+		var tlsDoneAt, firstByteAt time.Time
+		trace := &httptrace.ClientTrace{
+			TLSHandshakeDone: func(_ tls.ConnectionState, err error) {
+				if err == nil {
+					tlsDoneAt = time.Now()
+				}
+			},
+			GotFirstResponseByte: func() {
+				if firstByteAt.IsZero() {
+					firstByteAt = time.Now()
+				}
+			},
+		}
+		ctx, cancel := context.WithTimeout(httptrace.WithClientTrace(context.Background(), trace), 3500*time.Millisecond)
 		req, err := http.NewRequestWithContext(ctx, http.MethodHead, u, nil)
 		if err != nil {
 			cancel()
@@ -1804,16 +1819,51 @@ func measureIranRTT(client *http.Client, iranAddr string) int64 {
 		}
 		start := time.Now()
 		resp, err := probeClient.Do(req)
-		elapsed := max(time.Since(start).Milliseconds(), 1)
+		coldMs := max(time.Since(start).Milliseconds(), 1)
 		if resp != nil && resp.Body != nil {
+			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 			_ = resp.Body.Close()
 		}
 		cancel()
-		if err == nil && elapsed >= 5 {
-			return elapsed
+		if err != nil {
+			continue
+		}
+		var cand int64
+		if isHTTPS && !tlsDoneAt.IsZero() && !firstByteAt.IsZero() {
+			if postTLS := firstByteAt.Sub(tlsDoneAt).Milliseconds(); postTLS >= 5 {
+				cand = postTLS
+			}
+		}
+		if cand == 0 {
+			if isHTTPS {
+				cand = max(coldMs/3, 5)
+			} else {
+				cand = max(coldMs/2, 5)
+			}
+		}
+		// Optional warm follow-up HEAD request over keep-alive socket for exact 1-RTT.
+		ctx2, cancel2 := context.WithTimeout(context.Background(), 2500*time.Millisecond)
+		if req2, rErr := http.NewRequestWithContext(ctx2, http.MethodHead, u, nil); rErr == nil {
+			s2 := time.Now()
+			resp2, e2 := probeClient.Do(req2)
+			warmMs := max(time.Since(s2).Milliseconds(), 1)
+			if resp2 != nil && resp2.Body != nil {
+				_, _ = io.Copy(io.Discard, io.LimitReader(resp2.Body, 4096))
+				_ = resp2.Body.Close()
+			}
+			if e2 == nil && warmMs >= 5 && warmMs < cand {
+				cand = warmMs
+			}
+		}
+		cancel2()
+		if cand >= 8 && (best == 0 || cand < best) {
+			best = cand
+		}
+		if best > 0 && best < 180 {
+			return best
 		}
 	}
-	return 0
+	return best
 }
 
 func computeMTUScore(r SurfsharkMTUBenchResult, mode string) float64 {
@@ -1983,13 +2033,19 @@ func (s *SurfsharkService) RunBenchmark(req SurfsharkBenchmarkRequest) (*Surfsha
 	}
 	serverResults := make([]SurfsharkServerBenchResult, len(candidates))
 
-	// Run in chunks of surfsharkBenchChunkSize so large/all-country sweeps never overload one Xray process.
+	// Run in chunks so large/all-country sweeps never overload Xray or rate-limit a single WireGuard key.
+	chunkSize := surfsharkBenchChunkSize
+	chunkPause := 350 * time.Millisecond
+	if len(creds.KeyPool()) <= 1 {
+		chunkSize = 2
+		chunkPause = 450 * time.Millisecond
+	}
 	fastOnly := len(candidates) > 12
-	for start := 0; start < len(candidates); start += surfsharkBenchChunkSize {
+	for start := 0; start < len(candidates); start += chunkSize {
 		if start > 0 {
-			time.Sleep(350 * time.Millisecond)
+			time.Sleep(chunkPause)
 		}
-		end := min(start+surfsharkBenchChunkSize, len(candidates))
+		end := min(start+chunkSize, len(candidates))
 		chunk := candidates[start:end]
 		outbounds := make([]map[string]any, 0, len(chunk))
 		for i, c := range chunk {
