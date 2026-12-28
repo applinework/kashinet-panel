@@ -315,7 +315,7 @@ export default function SurfsharkModal({
   const [mtu, setMtu] = useState<number>(1360);
   const [keepAlive, setKeepAlive] = useState<number>(25);
   const [useKernelTun, setUseKernelTun] = useState<boolean>(true);
-  const [resolveDirectIp, setResolveDirectIp] = useState<boolean>(false);
+  const [resolveDirectIp, setResolveDirectIp] = useState<boolean>(true);
   const [addingSelected, setAddingSelected] = useState<boolean>(false);
   const [generatedPubKey, setGeneratedPubKey] = useState<string>('');
   const [pendingConfPeers, setPendingConfPeers] = useState<SurfsharkConfPeer[]>([]);
@@ -429,8 +429,7 @@ export default function SurfsharkModal({
       if (Array.isArray(d.iranServers)) {
         setIranServers(d.iranServers);
       }
-      setResolveDirectIp(Boolean(d.resolveDirectIp));
-      setPhoneOverheadOffset(d.resolveDirectIp ? 20 : 95);
+      setResolveDirectIp(d.resolveDirectIp !== false);
       if (d.autoRotate) {
         setAutoRotate({
           enabled: Boolean(d.autoRotate.enabled),
@@ -855,7 +854,7 @@ export default function SurfsharkModal({
         noKernelTun: !(useKernelTun && data.kernelTunSupported !== false),
         peers: [
           {
-            endpoint: `${resolveDirectIp && s.resolvedIp ? s.resolvedIp : s.connectionName}:51820`,
+            endpoint: `${s.resolvedIp || s.connectionName}:51820`,
             publicKey: s.pubKey,
             allowedIPs: ['0.0.0.0/0'],
             keepAlive,
@@ -924,7 +923,7 @@ export default function SurfsharkModal({
         noKernelTun: !(useKernelTun && data.kernelTunSupported !== false),
         peers: [
           {
-            endpoint: `${resolveDirectIp && s.resolvedIp ? s.resolvedIp : s.connectionName}:51820`,
+            endpoint: `${s.resolvedIp || s.connectionName}:51820`,
             publicKey: s.pubKey,
             allowedIPs: ['0.0.0.0/0'],
             keepAlive,
@@ -1687,6 +1686,18 @@ export default function SurfsharkModal({
 
                 {benchResult && (
                   <>
+                    {benchResult.serverResults.length > 0 &&
+                      benchResult.serverResults.every((s) => !s.success) && (
+                        <Alert
+                          type="warning"
+                          showIcon
+                          message={
+                            isFa
+                              ? 'هیچ‌کدام از سرورها پاسخ ندادند (0 ms). معمولاً به این دلیل است که این کلید خصوصی همزمان روی چندین سرور دیگر فعال است یا منقضی شده. در سایت سورف‌شارک یک جفت‌کلید جدید بسازید و ذخیره کنید.'
+                              : 'All servers returned 0 ms. This usually means this WireGuard PrivateKey is already saturated on multiple other servers or revoked. Generate a fresh keypair in Surfshark and save it.'
+                          }
+                        />
+                      )}
                     <Row gutter={12} className="surfshark-summary-grid">
                       <Col xs={12} sm={6}>
                         <Card size="small">

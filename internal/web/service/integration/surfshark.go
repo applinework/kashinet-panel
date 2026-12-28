@@ -668,6 +668,7 @@ func ParseSurfsharkInputWithFallback(input string, mode string, fallbackPrivateK
 		Address:            surfsharkDefaultAddress,
 		DNS:                slices.Clone(surfsharkDefaultDNS),
 		ConnectionMode:     mode,
+		ResolveDirectIP:    true,
 		RecommendedMTU:     defaultMTUForMode(mode),
 		KernelTunSupported: !xray.KernelTunBlocked(),
 		UpdatedAt:          time.Now().Unix(),
@@ -1303,6 +1304,7 @@ func (s *SurfsharkService) GetData() (*SurfsharkCredentials, error) {
 		Address:            surfsharkDefaultAddress,
 		DNS:                slices.Clone(surfsharkDefaultDNS),
 		ConnectionMode:     "tunneled",
+		ResolveDirectIP:    true,
 		RecommendedMTU:     surfsharkDefaultMTU,
 		KernelTunSupported: !xray.KernelTunBlocked(),
 		AutoRotate: SurfsharkAutoRotateConfig{
@@ -1492,12 +1494,15 @@ func BuildWireGuardOutbound(creds *SurfsharkCredentials, cluster SurfsharkCluste
 		noKernelTun = false
 	}
 	endpointHost := strings.TrimSpace(cluster.ResolvedIP)
-	if endpointHost == "" && creds != nil && creds.ResolveDirectIP {
+	if endpointHost == "" {
 		ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 		if ip, err := ResolveSurfsharkHostIP(ctx, cluster.ConnectionName); err == nil && ip != "" {
 			endpointHost = ip
 		}
 		cancel()
+	}
+	if endpointHost == "" {
+		endpointHost = surfsharkEmbeddedIPs()[strings.ToLower(strings.TrimSpace(cluster.ConnectionName))]
 	}
 	if endpointHost == "" {
 		endpointHost = cluster.ConnectionName
@@ -1962,9 +1967,9 @@ func (s *SurfsharkService) RunBenchmark(req SurfsharkBenchmarkRequest) (*Surfsha
 	}
 
 	baseMTU := defaultMTUForMode(mode)
-	useDirectIP := creds.ResolveDirectIP
-	if req.ResolveDirectIP != nil {
-		useDirectIP = *req.ResolveDirectIP
+	useDirectIP := true
+	if req.ResolveDirectIP != nil && !*req.ResolveDirectIP {
+		useDirectIP = false
 	}
 	if useDirectIP {
 		names := make([]string, len(candidates))
