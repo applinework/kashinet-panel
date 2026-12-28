@@ -2301,6 +2301,15 @@ func (s *SurfsharkService) RunBenchmark(req SurfsharkBenchmarkRequest) (*Surfsha
 	return resp, nil
 }
 
+func isSurfsharkUnsafeClonePort(port int) bool {
+	switch port {
+	case 2052, 2082, 2086, 2095, 8080, 8880:
+		return true
+	default:
+		return false
+	}
+}
+
 func SetupPerUserDefaultMode(mode string) string {
 	switch strings.ToLower(strings.TrimSpace(mode)) {
 	case "single_port":
@@ -2500,6 +2509,7 @@ func (s *SurfsharkService) SetupPerUserSmartRouting(req SurfsharkPerUserRequest)
 			if err := db.First(&ib, tgt.InboundID).Error; err != nil {
 				return nil, common.NewErrorf("inbound %d not found: %v", tgt.InboundID, err)
 			}
+			ensureInboundAntiTimeout(&ib)
 			inboundIDs = append(inboundIDs, ib.Id)
 			inboundTags = append(inboundTags, ib.Tag)
 			routes = append(routes, map[string]any{
@@ -2532,7 +2542,7 @@ func (s *SurfsharkService) SetupPerUserSmartRouting(req SurfsharkPerUserRequest)
 				continue
 			}
 			for nextPort < 65000 {
-				if !usedPorts[nextPort] {
+				if !usedPorts[nextPort] && !isSurfsharkUnsafeClonePort(nextPort) {
 					if ln, lnErr := net.Listen("tcp", fmt.Sprintf(":%d", nextPort)); lnErr == nil {
 						_ = ln.Close()
 						break
@@ -2563,6 +2573,7 @@ func (s *SurfsharkService) SetupPerUserSmartRouting(req SurfsharkPerUserRequest)
 			if err := db.Create(&clone).Error; err != nil {
 				return nil, err
 			}
+			ensureInboundAntiTimeout(&clone)
 			var baseLinks []model.ClientInbound
 			if err := db.Where("inbound_id = ?", base.Id).Find(&baseLinks).Error; err == nil && len(baseLinks) > 0 {
 				clonedLinks := make([]model.ClientInbound, 0, len(baseLinks))
@@ -2665,6 +2676,9 @@ func (s *SurfsharkService) SetupPerUserSmartRouting(req SurfsharkPerUserRequest)
 		routing = map[string]any{}
 		cfg["routing"] = routing
 	}
+	if ds, _ := routing["domainStrategy"].(string); strings.EqualFold(ds, "IPIfNonMatch") || strings.EqualFold(ds, "IPOnDemand") {
+		routing["domainStrategy"] = "AsIs"
+	}
 
 	if appAware && len(outTags) > 0 {
 		delete(cfg, "burstObservatory")
@@ -2722,20 +2736,28 @@ func (s *SurfsharkService) SetupPerUserSmartRouting(req SurfsharkPerUserRequest)
 			ytRules = append(ytRules, er)
 			continue
 		}
-		if tags, ok := m["inboundTag"].([]any); ok && len(tags) == 1 {
-			if ts, ok := tags[0].(string); ok {
-				if ts == "api" {
+		if tags, ok := m["inboundTag"].([]any); ok && len(tags) > 0 {
+			if len(tags) == 1 {
+				if ts, ok := tags[0].(string); ok && ts == "api" {
 					apiRules = append(apiRules, er)
 					continue
 				}
-				if newRuleInboundSet[ts] {
-					continue
+			}
+			matchesNewInbound := false
+			for _, rawTag := range tags {
+				if ts, ok := rawTag.(string); ok && newRuleInboundSet[ts] {
+					matchesNewInbound = true
+					break
 				}
+			}
+			if matchesNewInbound {
+				continue
 			}
 		}
 		if netStr, _ := m["network"].(string); strings.EqualFold(netStr, "udp") {
-			if portStr, _ := m["port"].(string); strings.TrimSpace(portStr) == "443" {
-				// Always re-emit the QUIC block right after apiRules (before surfshark-auto).
+			portStr := strings.TrimSpace(fmt.Sprint(m["port"]))
+			if portStr == "443" || portStr == "443,853" {
+				// Always re-emit the QUIC/DoT block right after apiRules (before surfshark-auto).
 				continue
 			}
 		}
@@ -2778,7 +2800,7 @@ func (s *SurfsharkService) SetupPerUserSmartRouting(req SurfsharkPerUserRequest)
 		filtered = append(filtered, map[string]any{
 			"type":        "field",
 			"network":     "udp",
-			"port":        "443",
+			"port":        "443,853",
 			"outboundTag": "blocked",
 		})
 	}
@@ -2910,6 +2932,9 @@ func (s *SurfsharkService) SetupYouTubeAdFree(req SurfsharkYouTubeAdFreeRequest)
 	if routing == nil {
 		routing = map[string]any{}
 		cfg["routing"] = routing
+	}
+	if ds, _ := routing["domainStrategy"].(string); strings.EqualFold(ds, "IPIfNonMatch") || strings.EqualFold(ds, "IPOnDemand") {
+		routing["domainStrategy"] = "AsIs"
 	}
 	existingRules, _ := routing["rules"].([]any)
 
