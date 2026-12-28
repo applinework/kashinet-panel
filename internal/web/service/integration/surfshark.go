@@ -2681,14 +2681,20 @@ func (s *SurfsharkService) SetupPerUserSmartRouting(req SurfsharkPerUserRequest)
 		if outStr, _ := m["outboundTag"].(string); outStr == "blocked" {
 			if ips, ok := m["ip"].([]any); ok {
 				hasGeoPrivate := false
+				hasRFC1918 := false
 				for _, v := range ips {
 					if vs, _ := v.(string); strings.EqualFold(vs, "geoip:private") {
 						hasGeoPrivate = true
 						break
+					} else if vs == "10.0.0.0/8" {
+						hasRFC1918 = true
 					}
 				}
 				if hasGeoPrivate {
 					geoipPrivateRules = append(geoipPrivateRules, er)
+					continue
+				}
+				if hasRFC1918 {
 					continue
 				}
 			}
@@ -2696,7 +2702,9 @@ func (s *SurfsharkService) SetupPerUserSmartRouting(req SurfsharkPerUserRequest)
 			continue
 		}
 		if netStr, _ := m["network"].(string); strings.EqualFold(netStr, "tcp,udp") {
-			if bt, _ := m["balancerTag"].(string); bt == "surfshark-auto" {
+			bt, _ := m["balancerTag"].(string)
+			ot, _ := m["outboundTag"].(string)
+			if bt == "surfshark-auto" || strings.HasPrefix(ot, "surfshark-") {
 				continue
 			}
 		}
@@ -2728,7 +2736,7 @@ func (s *SurfsharkService) SetupPerUserSmartRouting(req SurfsharkPerUserRequest)
 		filtered = append(filtered, r)
 	}
 	if (mode == "single_port" || mode == "clean_single") && baseInboundTag != "" && len(outTags) > 0 {
-		if appAware && len(outTags) > 1 {
+		if appAware && len(outTags) >= 1 {
 			filtered = append(filtered, map[string]any{
 				"type":        "field",
 				"inboundTag":  []string{baseInboundTag},
@@ -2744,7 +2752,7 @@ func (s *SurfsharkService) SetupPerUserSmartRouting(req SurfsharkPerUserRequest)
 	}
 	filtered = append(filtered, otherRules...)
 	if mode == "clean_single" && len(outTags) > 0 {
-		if appAware && len(outTags) > 1 {
+		if appAware && len(outTags) >= 1 {
 			filtered = append(filtered, map[string]any{
 				"type":        "field",
 				"network":     "tcp,udp",
