@@ -50,7 +50,7 @@ var (
 	//go:embed surfshark_clusters_fallback.json
 	surfsharkEmbeddedClustersJSON []byte
 
-	surfsharkYouTubeAdFreeCountries = []string{"AL", "MD", "BS", "KH", "MN", "MO"}
+	surfsharkYouTubeAdFreeCountries = []string{"AL", "BA", "MD", "BS", "KH", "MN", "MO"}
 	surfsharkDefaultDNS             = []string{"162.252.172.57", "149.154.159.92"}
 	surfsharkAPIBase                = "https://api.surfshark.com"
 	surfsharkHTTPClient             = &http.Client{Timeout: 15 * time.Second}
@@ -2301,6 +2301,34 @@ func (s *SurfsharkService) RunBenchmark(req SurfsharkBenchmarkRequest) (*Surfsha
 	return resp, nil
 }
 
+func ensureCleanSurfsharkDNS(cfg map[string]any) {
+	needDNS := false
+	dnsMap, ok := cfg["dns"].(map[string]any)
+	if !ok || dnsMap == nil {
+		needDNS = true
+	} else {
+		switch s := dnsMap["servers"].(type) {
+		case []any:
+			needDNS = len(s) == 0
+		case []string:
+			needDNS = len(s) == 0
+		default:
+			needDNS = true
+		}
+	}
+	if needDNS {
+		cfg["dns"] = map[string]any{
+			"servers": []string{
+				"https+local://94.140.14.14/dns-query",
+				"https+local://9.9.9.9/dns-query",
+				"https+local://1.1.1.1/dns-query",
+				"https+local://8.8.8.8/dns-query",
+			},
+			"queryStrategy": "UseIPv4",
+		}
+	}
+}
+
 func isSurfsharkUnsafeClonePort(port int) bool {
 	switch port {
 	case 2052, 2082, 2086, 2095, 8080, 8880:
@@ -2658,17 +2686,7 @@ func (s *SurfsharkService) SetupPerUserSmartRouting(req SurfsharkPerUserRequest)
 	}
 
 	if creds, cErr := s.GetData(); cErr == nil && creds != nil && creds.ResolveDirectIP {
-		if cfg["dns"] == nil {
-			cfg["dns"] = map[string]any{
-				"servers": []string{
-					"https+local://94.140.14.14/dns-query",
-					"https+local://9.9.9.9/dns-query",
-					"https+local://1.1.1.1/dns-query",
-					"https+local://8.8.8.8/dns-query",
-				},
-				"queryStrategy": "UseIPv4",
-			}
-		}
+		ensureCleanSurfsharkDNS(cfg)
 	}
 
 	routing, _ := cfg["routing"].(map[string]any)
@@ -3071,6 +3089,9 @@ func (s *SurfsharkService) SetupYouTubeAdFree(req SurfsharkYouTubeAdFreeRequest)
 	}
 	cfg["outbounds"] = rawOutbounds
 
+	if creds.ResolveDirectIP {
+		ensureCleanSurfsharkDNS(cfg)
+	}
 	cleanedRules := removeYTRules(existingRules)
 	if mode == "split" {
 		ytRule := map[string]any{
