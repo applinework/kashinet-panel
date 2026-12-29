@@ -66,11 +66,23 @@ func (s *ClientService) SyncInboundsForAdmin(
 		return 0, false, fmt.Errorf("unsupported action: %s", action)
 	}
 
+	isOwner := false
+	var adminUser model.User
+	if err := database.GetDB().Select("id, role_id").Where("id = ?", adminID).First(&adminUser).Error; err == nil && adminUser.RoleId > 0 {
+		var role model.AdminRole
+		if err := database.GetDB().Select("id, owner_role").Where("id = ?", adminUser.RoleId).First(&role).Error; err == nil && role.OwnerRole {
+			isOwner = true
+		}
+	}
+
 	var emails []string
-	if err := database.GetDB().
-		Model(&model.ClientRecord{}).
-		Where("owner_admin_id = ?", adminID).
-		Pluck("email", &emails).Error; err != nil {
+	query := database.GetDB().Model(&model.ClientRecord{})
+	if isOwner {
+		query = query.Where("owner_admin_id = ? OR owner_admin_id = 0", adminID)
+	} else {
+		query = query.Where("owner_admin_id = ?", adminID)
+	}
+	if err := query.Pluck("email", &emails).Error; err != nil {
 		return 0, false, err
 	}
 	emails = FilterVisibleClientEmails(emails)
@@ -78,25 +90,21 @@ func (s *ClientService) SyncInboundsForAdmin(
 		return 0, false, nil
 	}
 
-	updated := 0
-	needRestart := false
-	for _, email := range emails {
-		var nr bool
-		var err error
-		if act == "attach" {
-			nr, err = s.AttachByEmail(inboundService, email, cleanIDs)
-		} else {
-			nr, err = s.DetachByEmailMany(inboundService, email, cleanIDs)
-		}
+	if act == "attach" {
+		res, nr, err := s.BulkAttach(inboundService, emails, cleanIDs)
 		if err != nil {
-			continue
+			return 0, nr, err
 		}
-		if nr {
-			needRestart = true
+		if len(res.Attached) == 0 && len(res.Skipped) == 0 && len(res.Errors) > 0 {
+			return 0, nr, fmt.Errorf("%s", res.Errors[0])
 		}
-		updated++
+		return len(res.Attached), nr, nil
 	}
-	return updated, needRestart, nil
+	res, nr, err := s.BulkDetach(inboundService, emails, cleanIDs)
+	if err != nil {
+		return 0, nr, err
+	}
+	return len(res.Detached), nr, nil
 }
 
 // SyncAddedInboundsForRole automatically attaches newly granted inbound IDs to

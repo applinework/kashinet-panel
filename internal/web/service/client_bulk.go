@@ -13,6 +13,7 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/logger"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/common"
+	"github.com/mhsanaei/3x-ui/v3/internal/util/random"
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 
 	"gorm.io/gorm"
@@ -65,6 +66,21 @@ func logAttachError(result *BulkAttachResult, format string, args ...any) {
 }
 
 func (s *ClientService) bulkAttachRecords(inboundSvc *InboundService, records []*model.ClientRecord, inboundIds []int, result *BulkAttachResult) (*BulkAttachResult, bool, error) {
+	// Backfill missing sub_id on legacy/imported clients so checkEmailsExistForClients
+	// inside AddInboundClient never aborts the entire batch with "Duplicate email".
+	db := database.GetDB()
+	for _, rec := range records {
+		if strings.TrimSpace(rec.SubID) == "" {
+			newSub := random.NumLower(16)
+			if db != nil {
+				_ = db.Model(&model.ClientRecord{}).
+					Where("id = ? AND (sub_id = '' OR sub_id IS NULL)", rec.Id).
+					Update("sub_id", newSub).Error
+			}
+			rec.SubID = newSub
+		}
+	}
+
 	// Same rule as Attach (#4834): clients.flow is unreliable when a non-flow
 	// inbound synced last, so seed from EffectiveFlow before clientWithInboundFlow.
 	emailsForFlow := make([]string, 0, len(records))
@@ -157,6 +173,26 @@ func (s *ClientService) bulkAttachRecords(inboundSvc *InboundService, records []
 			err = attachPanics[i]
 		}
 		if err != nil {
+			if len(attachClients[i]) > 1 {
+				// Resilient per-client fallback so a single malformed client never blocks the batch.
+				for _, single := range attachClients[i] {
+					singlePayload, mErr := json.Marshal(map[string][]model.Client{"clients": {single}})
+					if mErr != nil {
+						logAttachError(result, "%s -> inbound %d: %v", single.Email, attachIds[i], mErr)
+						continue
+					}
+					snr, sErr := s.AddInboundClient(inboundSvc, &model.Inbound{Id: attachIds[i], Settings: string(singlePayload)})
+					if sErr != nil {
+						logAttachError(result, "%s -> inbound %d: %v", single.Email, attachIds[i], sErr)
+						continue
+					}
+					if snr {
+						needRestart = true
+					}
+					result.Attached = append(result.Attached, single.Email)
+				}
+				continue
+			}
 			logAttachError(result, "inbound %d: %v", attachIds[i], err)
 			continue
 		}

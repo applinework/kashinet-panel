@@ -64,7 +64,11 @@ export default function AdminsPage() {
     }
     setBotTokenLoading(true)
     try {
-      const res = await HttpUtil.post<{ token?: string }>(`/panel/api/admins/botToken/${botTokenAdminId}`, {})
+      const res = await HttpUtil.post<{ token?: string }>(
+        `/panel/api/admins/botToken/${botTokenAdminId}`,
+        {},
+        { headers: { 'Content-Type': 'application/json' }, silent: true },
+      )
       if (res?.success && res.obj?.token) {
         setIssuedBotToken(res.obj.token)
         toast.success('Dedicated Bot API Token generated!')
@@ -98,6 +102,7 @@ export default function AdminsPage() {
       const res = await HttpUtil.post<{ count: number }>(
         `/panel/api/admins/users/syncInbounds/${syncAdminId}`,
         { inboundIds: syncInboundIds, action },
+        { headers: { 'Content-Type': 'application/json' }, silent: true },
       )
       if (res?.success) {
         toast.success(
@@ -107,6 +112,8 @@ export default function AdminsPage() {
         )
         setSyncOpen(false)
         setSyncInboundIds([])
+      } else {
+        toast.error(res?.msg || 'Failed to sync inbounds')
       }
     } finally {
       setSyncLoading(false)
