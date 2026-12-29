@@ -276,3 +276,115 @@ func TestSurfsharkMultiKeyPoolDistribution(t *testing.T) {
 		t.Fatalf("expected adaptiveMTUEnabled to default to true")
 	}
 }
+
+func TestSurfsharkKeyAuditDetectsOutboundAndInboundConflicts(t *testing.T) {
+	priv1, pub1, err := wgutil.GenerateWireguardKeypair()
+	if err != nil {
+		t.Fatalf("GenerateWireguardKeypair 1: %v", err)
+	}
+	priv2, pub2, err := wgutil.GenerateWireguardKeypair()
+	if err != nil {
+		t.Fatalf("GenerateWireguardKeypair 2: %v", err)
+	}
+	creds := &SurfsharkCredentials{
+		PrivateKey: priv1,
+		PublicKey:  pub1,
+		ExtraKeys: []SurfsharkKeyEntry{
+			{Label: "Key-2", PrivateKey: priv2, PublicKey: pub2},
+		},
+	}
+
+	conflictTpl := `{
+		"outbounds": [
+			{"tag": "surfshark-de-fra", "protocol": "wireguard", "settings": {"secretKey": "` + priv1 + `"}},
+			{"tag": "surfshark-us-nyc", "protocol": "wireguard", "settings": {"secretKey": "` + priv1 + `"}}
+		],
+		"routing": {
+			"rules": [
+				{"type": "field", "inboundTag": ["inbound-de"], "outboundTag": "surfshark-de-fra"},
+				{"type": "field", "inboundTag": ["inbound-us"], "outboundTag": "surfshark-us-nyc"}
+			]
+		}
+	}`
+	audit := AuditKeyUsage(creds, conflictTpl)
+	if audit.TotalKeys != 2 {
+		t.Fatalf("expected TotalKeys 2, got %d", audit.TotalKeys)
+	}
+	if len(audit.Conflicts) != 1 {
+		t.Fatalf("expected 1 conflict, got %d: %+v", len(audit.Conflicts), audit.Conflicts)
+	}
+	if audit.Conflicts[0].Reason != "both" {
+		t.Fatalf("expected conflict reason 'both', got %q", audit.Conflicts[0].Reason)
+	}
+	if len(audit.Conflicts[0].Outbounds) != 2 || len(audit.Conflicts[0].Inbounds) != 2 {
+		t.Fatalf("expected 2 outbounds and 2 inbounds in conflict, got %+v", audit.Conflicts[0])
+	}
+
+	cleanTpl := `{
+		"outbounds": [
+			{"tag": "surfshark-de-fra", "protocol": "wireguard", "settings": {"secretKey": "` + priv1 + `"}},
+			{"tag": "surfshark-us-nyc", "protocol": "wireguard", "settings": {"secretKey": "` + priv2 + `"}}
+		],
+		"routing": {
+			"rules": [
+				{"type": "field", "inboundTag": ["inbound-de"], "outboundTag": "surfshark-de-fra"},
+				{"type": "field", "inboundTag": ["inbound-us"], "outboundTag": "surfshark-us-nyc"}
+			]
+		}
+	}`
+	cleanAudit := AuditKeyUsage(creds, cleanTpl)
+	if len(cleanAudit.Conflicts) != 0 {
+		t.Fatalf("expected 0 conflicts with unique keys, got %+v", cleanAudit.Conflicts)
+	}
+	if cleanAudit.AssignedKeys != 2 || cleanAudit.FreeKeys != 0 {
+		t.Fatalf("expected 2 assigned / 0 free, got %d / %d", cleanAudit.AssignedKeys, cleanAudit.FreeKeys)
+	}
+}
+
+func TestSurfsharkAllocateUniqueKeyAvoidsCollision(t *testing.T) {
+	priv1, pub1, err := wgutil.GenerateWireguardKeypair()
+	if err != nil {
+		t.Fatalf("GenerateWireguardKeypair 1: %v", err)
+	}
+	priv2, pub2, err := wgutil.GenerateWireguardKeypair()
+	if err != nil {
+		t.Fatalf("GenerateWireguardKeypair 2: %v", err)
+	}
+	creds := &SurfsharkCredentials{
+		PrivateKey: priv1,
+		PublicKey:  pub1,
+		ExtraKeys: []SurfsharkKeyEntry{
+			{Label: "Key-2", PrivateKey: priv2, PublicKey: pub2},
+		},
+	}
+	used := map[string]bool{}
+	k1, r1 := AllocateUniqueKey(creds, used, "")
+	if k1 != priv1 || r1 {
+		t.Fatalf("expected first key priv1 with reused=false, got reused=%v", r1)
+	}
+	k2, r2 := AllocateUniqueKey(creds, used, priv1)
+	if k2 != priv2 || r2 {
+		t.Fatalf("expected second key priv2 with reused=false, got reused=%v", r2)
+	}
+	_, r3 := AllocateUniqueKey(creds, used, "")
+	if !r3 {
+		t.Fatalf("expected reused=true when key pool is exhausted")
+	}
+}
+
+func TestSurfsharkEffectiveDefaultsAndMerging(t *testing.T) {
+	cfg := SurfsharkAutoRotateConfig{TargetInboundID: 1, TargetInboundIDs: []int{1, 2, 3}}
+	ids := cfg.effectiveTargetInboundIDs()
+	if len(ids) != 3 || ids[0] != 1 || ids[1] != 2 || ids[2] != 3 {
+		t.Fatalf("unexpected effectiveTargetInboundIDs: %v", ids)
+	}
+	minMs, maxMs, maxJ := cfg.effectivePingBounds()
+	if minMs != 30 || maxMs != 190 || maxJ != 20 {
+		t.Fatalf("unexpected default ping bounds: %d-%dms jitter<=%d", minMs, maxMs, maxJ)
+	}
+	req := SurfsharkPerUserRequest{BaseInboundID: 5, BaseInboundIDs: []int{5, 7}}
+	rids := req.effectiveBaseInboundIDs()
+	if len(rids) != 2 || rids[0] != 5 || rids[1] != 7 {
+		t.Fatalf("unexpected effectiveBaseInboundIDs: %v", rids)
+	}
+}

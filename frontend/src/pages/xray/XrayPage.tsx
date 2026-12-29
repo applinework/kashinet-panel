@@ -153,7 +153,7 @@ export default function XrayPage() {
         const entry = {
           tag: balTag,
           selector: tags,
-          strategy: { type: 'leastLoad' },
+          strategy: { type: 'leastPing' },
           fallbackTag: tags[0],
         };
         const bIdx = balancers.findIndex((b) => b.tag === balTag);
@@ -162,17 +162,12 @@ export default function XrayPage() {
         } else {
           balancers.push(entry);
         }
-        delete tt.observatory;
-        tt.burstObservatory = {
-          subjectSelector: tags,
-          pingConfig: {
-            destination: 'https://www.instagram.com/',
-            connectivity: 'https://www.google.com/generate_204',
-            interval: '30s',
-            timeout: '5s',
-            sampling: 3,
-            httpMethod: 'HEAD',
-          },
+        delete tt.burstObservatory;
+        tt.observatory = {
+          subjectSelector: ['surfshark-', 'ss-yt-'],
+          probeURL: 'https://www.google.com/generate_204',
+          probeInterval: '15s',
+          enableConcurrency: true,
         } as never;
       }
     });

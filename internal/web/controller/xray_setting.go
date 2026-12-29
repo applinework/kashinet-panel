@@ -478,6 +478,10 @@ func (a *XraySettingController) surfshark(c *gin.Context) {
 			break
 		}
 		resp, err = a.SurfsharkService.SetupYouTubeAdFree(req)
+	case "keyAudit":
+		resp, err = a.SurfsharkService.GetKeyAudit()
+	case "autoFixKeys":
+		resp, err = a.SurfsharkService.AutoFixKeyConflicts()
 	default:
 		jsonMsg(c, "unknown action", common.NewError("unknown action"))
 		return

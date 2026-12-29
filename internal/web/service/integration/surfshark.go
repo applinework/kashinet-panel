@@ -44,13 +44,15 @@ const (
 	surfsharkEstPhoneOverheadDirect     = int64(75)
 	surfsharkEstPhoneOverheadIranServer = int64(20)
 	surfsharkYouTubeAdFreeTag           = "ss-yt-adfree"
+	surfsharkYouTubeTagPrefix           = "ss-yt-"
+	surfsharkYouTubeBalancerTag         = "surfshark-yt-auto"
 )
 
 var (
 	//go:embed surfshark_clusters_fallback.json
 	surfsharkEmbeddedClustersJSON []byte
 
-	surfsharkYouTubeAdFreeCountries = []string{"AL", "BA", "MD", "BS", "KH", "MN", "MO"}
+	surfsharkYouTubeAdFreeCountries = []string{"AL", "MD", "BA", "AM", "BS", "KH", "MN", "MO"}
 	surfsharkDefaultDNS             = []string{"162.252.172.57", "149.154.159.92"}
 	surfsharkAPIBase                = "https://api.surfshark.com"
 	surfsharkHTTPClient             = &http.Client{Timeout: 15 * time.Second}
@@ -76,9 +78,13 @@ var (
 		"it-mil.prod.surfshark.com": 9,
 	}
 
-	surfsharkGuardMu          sync.Mutex
-	surfsharkDegradeCandidate string
-	surfsharkDegradeStreak    int
+	surfsharkGuardMu               sync.Mutex
+	surfsharkDegradeCandidate      string
+	surfsharkDegradeStreak         int
+	surfsharkYTDegradeCandidate    string
+	surfsharkYTDegradeStreak       int
+	surfsharkDeadPoolStreak        int
+	surfsharkLastEmergencyRotateAt time.Time
 
 	surfsharkBatchRunner = outbound.WithOutboundsBatchClients
 
@@ -301,7 +307,11 @@ type SurfsharkAutoRotateConfig struct {
 	TopN              int      `json:"topN"`          // default 6
 	Scope             string   `json:"scope"`         // nearby | all | custom
 	CountryCodes      []string `json:"countryCodes,omitempty"`
+	MinPingMs         int64    `json:"minPingMs,omitempty"`
+	MaxPingMs         int64    `json:"maxPingMs,omitempty"`
+	MaxJitterMs       int64    `json:"maxJitterMs,omitempty"`
 	TargetInboundID   int      `json:"targetInboundId,omitempty"`
+	TargetInboundIDs  []int    `json:"targetInboundIds,omitempty"`
 	BlockQUIC         bool     `json:"blockQuic"`
 	AdaptiveMTU       *bool    `json:"adaptiveMtu,omitempty"`
 	LastRotateAt      int64    `json:"lastRotateAt,omitempty"`
@@ -313,6 +323,41 @@ func (c SurfsharkAutoRotateConfig) adaptiveMTUEnabled() bool {
 	return c.AdaptiveMTU == nil || *c.AdaptiveMTU
 }
 
+func (c SurfsharkAutoRotateConfig) effectiveTargetInboundIDs() []int {
+	seen := make(map[int]bool)
+	var out []int
+	if c.TargetInboundID > 0 {
+		seen[c.TargetInboundID] = true
+		out = append(out, c.TargetInboundID)
+	}
+	for _, id := range c.TargetInboundIDs {
+		if id > 0 && !seen[id] {
+			seen[id] = true
+			out = append(out, id)
+		}
+	}
+	return out
+}
+
+func (c SurfsharkAutoRotateConfig) effectivePingBounds() (minMs, maxMs, maxJitter int64) {
+	minMs = c.MinPingMs
+	if minMs <= 0 {
+		minMs = 30
+	}
+	maxMs = c.MaxPingMs
+	if maxMs <= 0 {
+		maxMs = 190
+	}
+	if maxMs < minMs {
+		maxMs = minMs + 100
+	}
+	maxJitter = c.MaxJitterMs
+	if maxJitter <= 0 {
+		maxJitter = 20
+	}
+	return minMs, maxMs, maxJitter
+}
+
 // SurfsharkService manages Surfshark WireGuard credentials, live cluster catalog,
 // multi-packet/MTU benchmarking, scheduled Autopilot rotation, and smart routing.
 type SurfsharkService struct {
@@ -321,15 +366,18 @@ type SurfsharkService struct {
 
 // SurfsharkYouTubeAdFreeConfig stores Ad-Free YouTube routing state.
 type SurfsharkYouTubeAdFreeConfig struct {
-	Enabled        bool     `json:"enabled"`
-	Mode           string   `json:"mode"` // split | outbound_only
-	CountryCodes   []string `json:"countryCodes,omitempty"`
-	OutboundTag    string   `json:"outboundTag,omitempty"`
-	ActiveCluster  string   `json:"activeCluster,omitempty"`
-	ActiveLocation string   `json:"activeLocation,omitempty"`
-	ActivePingMs   int64    `json:"activePingMs,omitempty"`
-	ActiveMbps     float64  `json:"activeMbps,omitempty"`
-	UpdatedAt      int64    `json:"updatedAt,omitempty"`
+	Enabled            bool     `json:"enabled"`
+	Mode               string   `json:"mode"` // split | outbound_only
+	CountryCodes       []string `json:"countryCodes,omitempty"`
+	OutboundTag        string   `json:"outboundTag,omitempty"`
+	BalancerTag        string   `json:"balancerTag,omitempty"`
+	ActiveTags         []string `json:"activeTags,omitempty"`
+	ActiveCluster      string   `json:"activeCluster,omitempty"`
+	ActiveLocation     string   `json:"activeLocation,omitempty"`
+	ActivePingMs       int64    `json:"activePingMs,omitempty"`
+	ActiveMbps         float64  `json:"activeMbps,omitempty"`
+	KeyConflictWarning string   `json:"keyConflictWarning,omitempty"`
+	UpdatedAt          int64    `json:"updatedAt,omitempty"`
 }
 
 // SurfsharkYouTubeAdFreeRequest configures Ad-Free YouTube outbound and split-routing.
@@ -338,6 +386,7 @@ type SurfsharkYouTubeAdFreeRequest struct {
 	Mode           string   `json:"mode"`
 	ConnectionName string   `json:"connectionName"`
 	CountryCodes   []string `json:"countryCodes"`
+	MaxLocations   int      `json:"maxLocations,omitempty"`
 }
 
 // SurfsharkConfPeer represents a [Peer] entry parsed from a WireGuard .conf file.
@@ -354,6 +403,33 @@ type SurfsharkKeyEntry struct {
 	Label      string `json:"label,omitempty"`
 	PrivateKey string `json:"privateKey"`
 	PublicKey  string `json:"publicKey"`
+}
+
+// SurfsharkKeyUsage reports which outbounds and inbounds are using one WireGuard key.
+type SurfsharkKeyUsage struct {
+	Label     string   `json:"label"`
+	PublicKey string   `json:"publicKey"`
+	Outbounds []string `json:"outbounds,omitempty"`
+	Inbounds  []string `json:"inbounds,omitempty"`
+	Status    string   `json:"status"` // free | assigned | conflict
+}
+
+// SurfsharkKeyConflict describes a WireGuard key reused across multiple outbounds or direct inbounds.
+type SurfsharkKeyConflict struct {
+	KeyLabel  string   `json:"keyLabel"`
+	PublicKey string   `json:"publicKey"`
+	Outbounds []string `json:"outbounds,omitempty"`
+	Inbounds  []string `json:"inbounds,omitempty"`
+	Reason    string   `json:"reason"` // multiple_outbounds | multiple_inbounds | both
+}
+
+// SurfsharkKeyAudit summarizes key pool utilization and duplicate-key conflicts.
+type SurfsharkKeyAudit struct {
+	TotalKeys    int                    `json:"totalKeys"`
+	AssignedKeys int                    `json:"assignedKeys"`
+	FreeKeys     int                    `json:"freeKeys"`
+	KeyUsage     []SurfsharkKeyUsage    `json:"keyUsage"`
+	Conflicts    []SurfsharkKeyConflict `json:"conflicts,omitempty"`
 }
 
 // SurfsharkCredentials holds the stored Surfshark WireGuard identity and mode.
@@ -374,6 +450,7 @@ type SurfsharkCredentials struct {
 	HasKey             bool                         `json:"hasKey"`
 	UpdatedAt          int64                        `json:"updatedAt"`
 	ParsedPeers        []SurfsharkConfPeer          `json:"parsedPeers,omitempty"`
+	KeyAudit           *SurfsharkKeyAudit           `json:"keyAudit,omitempty"`
 }
 
 // KeyPool returns all unique valid WireGuard keys (Primary first, then ExtraKeys).
@@ -434,6 +511,315 @@ func (c *SurfsharkCredentials) PrivateKeyForIndex(i int) string {
 		i = 0
 	}
 	return pool[i%len(pool)].PrivateKey
+}
+
+// AllocateUniqueKey picks an unused key from KeyPool; reused is true only when exhausted.
+func AllocateUniqueKey(creds *SurfsharkCredentials, usedKeys map[string]bool, existingKey string) (privKey string, reused bool) {
+	if creds == nil {
+		return "", false
+	}
+	pool := creds.KeyPool()
+	if len(pool) == 0 {
+		pk := strings.TrimSpace(creds.PrivateKey)
+		if usedKeys != nil && pk != "" {
+			reused = usedKeys[pk]
+			usedKeys[pk] = true
+		}
+		return pk, reused
+	}
+	if ek := strings.TrimSpace(existingKey); ek != "" {
+		for _, k := range pool {
+			if k.PrivateKey == ek && !usedKeys[ek] {
+				usedKeys[ek] = true
+				return ek, false
+			}
+		}
+	}
+	for _, k := range pool {
+		if !usedKeys[k.PrivateKey] {
+			usedKeys[k.PrivateKey] = true
+			return k.PrivateKey, false
+		}
+	}
+	pk := creds.PrivateKeyForIndex(len(usedKeys))
+	if usedKeys != nil {
+		usedKeys[pk] = true
+	}
+	return pk, true
+}
+
+func isSurfsharkManagedOutboundTag(tag string) bool {
+	return strings.HasPrefix(tag, "surfshark-") || strings.HasPrefix(tag, surfsharkYouTubeTagPrefix) || tag == surfsharkYouTubeAdFreeTag
+}
+
+func isYouTubeAdFreeOutboundTag(tag string) bool {
+	return tag == surfsharkYouTubeAdFreeTag || strings.HasPrefix(tag, surfsharkYouTubeTagPrefix)
+}
+
+func isYouTubeAdFreeRule(m map[string]any) bool {
+	if ot, _ := m["outboundTag"].(string); isYouTubeAdFreeOutboundTag(ot) {
+		return true
+	}
+	if bt, _ := m["balancerTag"].(string); bt == surfsharkYouTubeBalancerTag {
+		return true
+	}
+	return false
+}
+
+// AuditKeyUsage inspects Xray template outbounds, balancers, and routing rules to detect
+// WireGuard keys reused across multiple outbounds or direct-bound across multiple inbounds.
+func AuditKeyUsage(creds *SurfsharkCredentials, tpl string) *SurfsharkKeyAudit {
+	pool := creds.KeyPool()
+	audit := &SurfsharkKeyAudit{
+		TotalKeys: len(pool),
+		KeyUsage:  make([]SurfsharkKeyUsage, 0, len(pool)),
+	}
+	type keyAcc struct {
+		label          string
+		pubKey         string
+		outbounds      []string
+		outSeen        map[string]bool
+		inbounds       []string
+		inSeen         map[string]bool
+		directInbounds []string
+		directSeen     map[string]bool
+	}
+	accByPriv := make(map[string]*keyAcc, len(pool))
+	order := make([]string, 0, len(pool))
+	for _, k := range pool {
+		accByPriv[k.PrivateKey] = &keyAcc{
+			label:      k.Label,
+			pubKey:     k.PublicKey,
+			outSeen:    map[string]bool{},
+			inSeen:     map[string]bool{},
+			directSeen: map[string]bool{},
+		}
+		order = append(order, k.PrivateKey)
+	}
+
+	var parsed struct {
+		Outbounds []struct {
+			Tag      string `json:"tag"`
+			Protocol string `json:"protocol"`
+			Settings struct {
+				SecretKey string `json:"secretKey"`
+			} `json:"settings"`
+		} `json:"outbounds"`
+		Routing struct {
+			Balancers []struct {
+				Tag      string   `json:"tag"`
+				Selector []string `json:"selector"`
+			} `json:"balancers"`
+			Rules []struct {
+				InboundTag  []string `json:"inboundTag"`
+				OutboundTag string   `json:"outboundTag"`
+				BalancerTag string   `json:"balancerTag"`
+			} `json:"rules"`
+		} `json:"routing"`
+	}
+	if strings.TrimSpace(tpl) != "" && json.Unmarshal([]byte(tpl), &parsed) == nil {
+		outTagToPriv := make(map[string]string)
+		for _, ob := range parsed.Outbounds {
+			if ob.Protocol != "wireguard" {
+				continue
+			}
+			pk := strings.TrimSpace(ob.Settings.SecretKey)
+			tag := strings.TrimSpace(ob.Tag)
+			if pk == "" || tag == "" {
+				continue
+			}
+			acc, ok := accByPriv[pk]
+			if !ok {
+				pub, _ := wgutil.PublicKeyFromPrivate(pk)
+				acc = &keyAcc{
+					label:      "External",
+					pubKey:     pub,
+					outSeen:    map[string]bool{},
+					inSeen:     map[string]bool{},
+					directSeen: map[string]bool{},
+				}
+				accByPriv[pk] = acc
+				order = append(order, pk)
+			}
+			if !acc.outSeen[tag] {
+				acc.outSeen[tag] = true
+				acc.outbounds = append(acc.outbounds, tag)
+			}
+			outTagToPriv[tag] = pk
+		}
+		balToOutTags := make(map[string][]string, len(parsed.Routing.Balancers))
+		for _, bal := range parsed.Routing.Balancers {
+			if bal.Tag == "" {
+				continue
+			}
+			var matched []string
+			seen := map[string]bool{}
+			for _, sel := range bal.Selector {
+				for outTag := range outTagToPriv {
+					if (outTag == sel || strings.HasPrefix(outTag, sel)) && !seen[outTag] {
+						seen[outTag] = true
+						matched = append(matched, outTag)
+					}
+				}
+			}
+			balToOutTags[bal.Tag] = matched
+		}
+		for _, rule := range parsed.Routing.Rules {
+			if len(rule.InboundTag) == 0 {
+				continue
+			}
+			if rule.OutboundTag != "" {
+				if pk, ok := outTagToPriv[rule.OutboundTag]; ok {
+					acc := accByPriv[pk]
+					for _, ib := range rule.InboundTag {
+						if ib == "" || ib == "api" {
+							continue
+						}
+						if !acc.inSeen[ib] {
+							acc.inSeen[ib] = true
+							acc.inbounds = append(acc.inbounds, ib)
+						}
+						if !acc.directSeen[ib] {
+							acc.directSeen[ib] = true
+							acc.directInbounds = append(acc.directInbounds, ib)
+						}
+					}
+				}
+			}
+			if rule.BalancerTag != "" {
+				for _, outTag := range balToOutTags[rule.BalancerTag] {
+					if pk, ok := outTagToPriv[outTag]; ok {
+						acc := accByPriv[pk]
+						for _, ib := range rule.InboundTag {
+							if ib == "" || ib == "api" {
+								continue
+							}
+							if !acc.inSeen[ib] {
+								acc.inSeen[ib] = true
+								acc.inbounds = append(acc.inbounds, ib)
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+
+	for _, pk := range order {
+		acc := accByPriv[pk]
+		sort.Strings(acc.outbounds)
+		sort.Strings(acc.inbounds)
+		sort.Strings(acc.directInbounds)
+		multiOut := len(acc.outbounds) >= 2
+		multiDirectIn := len(acc.directInbounds) >= 2
+		status := "free"
+		if len(acc.outbounds) == 1 && !multiDirectIn {
+			status = "assigned"
+			audit.AssignedKeys++
+		} else if multiOut || multiDirectIn {
+			status = "conflict"
+			audit.AssignedKeys++
+			reason := "multiple_outbounds"
+			if multiOut && multiDirectIn {
+				reason = "both"
+			} else if multiDirectIn {
+				reason = "multiple_inbounds"
+			}
+			conflictInbounds := acc.directInbounds
+			if len(conflictInbounds) == 0 {
+				conflictInbounds = acc.inbounds
+			}
+			audit.Conflicts = append(audit.Conflicts, SurfsharkKeyConflict{
+				KeyLabel:  acc.label,
+				PublicKey: acc.pubKey,
+				Outbounds: acc.outbounds,
+				Inbounds:  conflictInbounds,
+				Reason:    reason,
+			})
+		} else {
+			audit.FreeKeys++
+		}
+		audit.KeyUsage = append(audit.KeyUsage, SurfsharkKeyUsage{
+			Label:     acc.label,
+			PublicKey: acc.pubKey,
+			Outbounds: acc.outbounds,
+			Inbounds:  acc.inbounds,
+			Status:    status,
+		})
+	}
+	return audit
+}
+
+// GetKeyAudit returns the live WireGuard key utilization and conflict report.
+func (s *SurfsharkService) GetKeyAudit() (*SurfsharkKeyAudit, error) {
+	creds, err := s.GetData()
+	if err != nil {
+		return nil, err
+	}
+	tpl, _ := s.GetXrayConfigTemplate()
+	return AuditKeyUsage(creds, tpl), nil
+}
+
+// AutoFixKeyConflicts reassigns colliding Surfshark outbounds to unique free keys from KeyPool.
+func (s *SurfsharkService) AutoFixKeyConflicts() (*SurfsharkKeyAudit, error) {
+	creds, err := s.GetData()
+	if err != nil {
+		return nil, err
+	}
+	if !creds.HasKey {
+		return nil, common.NewError("Surfshark PrivateKey is not configured")
+	}
+	tpl, err := s.GetXrayConfigTemplate()
+	if err != nil {
+		return nil, err
+	}
+	var cfg map[string]any
+	if err := json.Unmarshal([]byte(tpl), &cfg); err != nil {
+		return nil, fmt.Errorf("invalid xray template: %w", err)
+	}
+	rawOutbounds, _ := cfg["outbounds"].([]any)
+	usedKeys := make(map[string]bool)
+	changed := false
+
+	for i, ro := range rawOutbounds {
+		m, ok := ro.(map[string]any)
+		if !ok {
+			continue
+		}
+		proto, _ := m["protocol"].(string)
+		tag, _ := m["tag"].(string)
+		if proto != "wireguard" || !isSurfsharkManagedOutboundTag(tag) {
+			continue
+		}
+		settings, _ := m["settings"].(map[string]any)
+		if settings == nil {
+			continue
+		}
+		curKey, _ := settings["secretKey"].(string)
+		nextKey, _ := AllocateUniqueKey(creds, usedKeys, curKey)
+		if nextKey != "" && nextKey != curKey {
+			settings["secretKey"] = nextKey
+			m["settings"] = settings
+			rawOutbounds[i] = m
+			changed = true
+		}
+	}
+	if changed {
+		cfg["outbounds"] = rawOutbounds
+		updatedTpl, mErr := json.MarshalIndent(cfg, "", "  ")
+		if mErr != nil {
+			return nil, mErr
+		}
+		if err := s.SaveXrayConfigTemplate(string(updatedTpl)); err != nil {
+			return nil, err
+		}
+		tpl = string(updatedTpl)
+		xraySvc := &service.XrayService{}
+		if err := xraySvc.RestartXray(false); err != nil {
+			xraySvc.SetToNeedRestart()
+		}
+	}
+	return AuditKeyUsage(creds, tpl), nil
 }
 
 // SurfsharkCluster represents a single WireGuard cluster from Surfshark's public API.
@@ -527,6 +913,7 @@ type SurfsharkCountryTarget struct {
 type SurfsharkPerUserRequest struct {
 	Mode                  string                   `json:"mode"` // single_port | clone | bind
 	BaseInboundID         int                      `json:"baseInboundId"`
+	BaseInboundIDs        []int                    `json:"baseInboundIds,omitempty"`
 	Countries             []SurfsharkCountryTarget `json:"countries"`
 	Outbounds             []map[string]any         `json:"outbounds,omitempty"`
 	CreateSubBalancer     bool                     `json:"createSubBalancer"`
@@ -537,14 +924,31 @@ type SurfsharkPerUserRequest struct {
 	PruneStaleSurfshark   bool                     `json:"pruneStaleSurfshark,omitempty"`
 }
 
+func (r SurfsharkPerUserRequest) effectiveBaseInboundIDs() []int {
+	seen := make(map[int]bool)
+	var out []int
+	if r.BaseInboundID > 0 {
+		seen[r.BaseInboundID] = true
+		out = append(out, r.BaseInboundID)
+	}
+	for _, id := range r.BaseInboundIDs {
+		if id > 0 && !seen[id] {
+			seen[id] = true
+			out = append(out, id)
+		}
+	}
+	return out
+}
+
 // SurfsharkPerUserResult summarizes created/bound inbounds, hosts, routing rules, and SubBalancer.
 type SurfsharkPerUserResult struct {
-	InboundIDs      []int    `json:"inboundIds"`
-	InboundTags     []string `json:"inboundTags"`
-	SinglePortHosts int      `json:"singlePortHosts,omitempty"`
-	RoutingRulesAdd int      `json:"routingRulesAdded"`
-	SubBalancerID   int      `json:"subBalancerId,omitempty"`
-	SubBalancerName string   `json:"subBalancerName,omitempty"`
+	InboundIDs      []int                  `json:"inboundIds"`
+	InboundTags     []string               `json:"inboundTags"`
+	SinglePortHosts int                    `json:"singlePortHosts,omitempty"`
+	RoutingRulesAdd int                    `json:"routingRulesAdded"`
+	SubBalancerID   int                    `json:"subBalancerId,omitempty"`
+	SubBalancerName string                 `json:"subBalancerName,omitempty"`
+	KeyConflicts    []SurfsharkKeyConflict `json:"keyConflicts,omitempty"`
 }
 
 func defaultMTUForMode(mode string) int {
@@ -785,6 +1189,7 @@ func (s *SurfsharkService) ParseAndSaveCredentialsWithOpts(input string, mode st
 	}
 	toSave := *creds
 	toSave.ParsedPeers = nil
+	toSave.KeyAudit = nil
 	raw, err := json.Marshal(&toSave)
 	if err != nil {
 		return nil, err
@@ -927,7 +1332,20 @@ func (s *SurfsharkService) SaveAutoRotateConfig(cfg SurfsharkAutoRotateConfig) (
 	cfg.LastRotateAt = creds.AutoRotate.LastRotateAt
 	cfg.LastRotateSummary = creds.AutoRotate.LastRotateSummary
 	cfg.LastRotateTags = creds.AutoRotate.LastRotateTags
+	if cfg.MinPingMs <= 0 {
+		cfg.MinPingMs = 30
+	}
+	if cfg.MaxPingMs <= 0 {
+		cfg.MaxPingMs = 190
+	}
+	if cfg.MaxPingMs < cfg.MinPingMs {
+		cfg.MaxPingMs = cfg.MinPingMs + 100
+	}
+	if cfg.MaxJitterMs <= 0 {
+		cfg.MaxJitterMs = 20
+	}
 	creds.AutoRotate = cfg
+	creds.KeyAudit = nil
 	raw, err := json.Marshal(creds)
 	if err != nil {
 		return nil, err
@@ -987,8 +1405,43 @@ func (s *SurfsharkService) RunAutoRotate() (*SurfsharkAutoRotateConfig, error) {
 	if err != nil {
 		return nil, err
 	}
-	var winners []SurfsharkServerBenchResult
-	bestPing := int64(0)
+	// Reserve keys currently used by active Ad-Free YouTube outbounds so main rotation never collides.
+	reservedYTKeys := make(map[string]bool)
+	if tpl, tErr := s.GetXrayConfigTemplate(); tErr == nil && strings.TrimSpace(tpl) != "" {
+		var cur struct {
+			Outbounds []struct {
+				Tag      string `json:"tag"`
+				Protocol string `json:"protocol"`
+				Settings struct {
+					SecretKey string `json:"secretKey"`
+				} `json:"settings"`
+			} `json:"outbounds"`
+		}
+		if json.Unmarshal([]byte(tpl), &cur) == nil {
+			for _, ob := range cur.Outbounds {
+				if ob.Protocol == "wireguard" && isYouTubeAdFreeOutboundTag(ob.Tag) && strings.TrimSpace(ob.Settings.SecretKey) != "" {
+					reservedYTKeys[strings.TrimSpace(ob.Settings.SecretKey)] = true
+				}
+			}
+		}
+	}
+	poolLen := len(creds.KeyPool())
+	availMainKeys := max(1, poolLen-len(reservedYTKeys))
+	effectiveTopN := min(cfg.TopN, availMainKeys)
+	minPing, maxPing, maxJitter := cfg.effectivePingBounds()
+
+	sortStable := func(list []SurfsharkServerBenchResult) {
+		sort.SliceStable(list, func(i, j int) bool {
+			if list[i].JitterMs != list[j].JitterMs {
+				return list[i].JitterMs < list[j].JitterMs
+			}
+			if list[i].PingMs != list[j].PingMs {
+				return list[i].PingMs < list[j].PingMs
+			}
+			return list[i].Score > list[j].Score
+		})
+	}
+	var tier1, tier2, tier3 []SurfsharkServerBenchResult
 	for _, sr := range bench.ServerResults {
 		if !sr.Success {
 			continue
@@ -996,18 +1449,39 @@ func (s *SurfsharkService) RunAutoRotate() (*SurfsharkAutoRotateConfig, error) {
 		if sr.DeepProbed && (!sr.FragmentationOK || sr.DownloadMbps < 2.0) {
 			continue
 		}
-		if bestPing == 0 {
-			bestPing = sr.PingMs
+		if sr.PingMs >= minPing && sr.PingMs <= maxPing && sr.JitterMs <= maxJitter {
+			tier1 = append(tier1, sr)
+		} else if sr.PingMs >= minPing && sr.PingMs <= maxPing && sr.JitterMs <= max(35, maxJitter+15) {
+			tier2 = append(tier2, sr)
+		} else if sr.PingMs <= 220 {
+			tier3 = append(tier3, sr)
 		}
-		if len(winners) >= 2 && bestPing > 0 && sr.PingMs > max(bestPing*2, bestPing+35) {
-			continue
+	}
+	sortStable(tier1)
+	sortStable(tier2)
+	sortStable(tier3)
+	var winners []SurfsharkServerBenchResult
+	seenWinner := map[string]bool{}
+	for _, tier := range [][]SurfsharkServerBenchResult{tier1, tier2, tier3} {
+		for _, sr := range tier {
+			if len(winners) >= effectiveTopN {
+				break
+			}
+			if seenWinner[sr.ConnectionName] {
+				continue
+			}
+			seenWinner[sr.ConnectionName] = true
+			winners = append(winners, sr)
 		}
-		if len(winners) >= 1 && sr.JitterMs > 45 {
-			continue
-		}
-		winners = append(winners, sr)
-		if len(winners) >= cfg.TopN {
-			break
+	}
+	if len(winners) == 0 {
+		for _, sr := range bench.ServerResults {
+			if sr.Success {
+				winners = append(winners, sr)
+				if len(winners) >= effectiveTopN {
+					break
+				}
+			}
 		}
 	}
 	if len(winners) == 0 {
@@ -1026,6 +1500,10 @@ func (s *SurfsharkService) RunAutoRotate() (*SurfsharkAutoRotateConfig, error) {
 	countries := make([]SurfsharkCountryTarget, 0, len(winners))
 	tags := make([]string, 0, len(winners))
 	wantState := make(map[string]string, len(winners))
+	usedKeys := make(map[string]bool, len(reservedYTKeys)+len(winners))
+	for k := range reservedYTKeys {
+		usedKeys[k] = true
+	}
 	for i, w := range winners {
 		tag := SanitizeSurfsharkTag(w.ConnectionName)
 		cl := SurfsharkCluster{
@@ -1042,7 +1520,7 @@ func (s *SurfsharkService) RunAutoRotate() (*SurfsharkAutoRotateConfig, error) {
 			obMTU = backupMTU
 		}
 		obCreds := *creds
-		obCreds.PrivateKey = creds.PrivateKeyForIndex(i)
+		obCreds.PrivateKey, _ = AllocateUniqueKey(creds, usedKeys, "")
 		obs = append(obs, BuildWireGuardOutbound(&obCreds, cl, tag, obMTU, 25, false))
 		wantState[tag] = fmt.Sprintf("%d|%s", obMTU, obCreds.PrivateKey)
 		countries = append(countries, SurfsharkCountryTarget{
@@ -1081,13 +1559,14 @@ func (s *SurfsharkService) RunAutoRotate() (*SurfsharkAutoRotateConfig, error) {
 		}
 	}
 
-	targetIB := cfg.TargetInboundID
-	if targetIB > 0 && !alreadyIdentical {
+	targetIDs := cfg.effectiveTargetInboundIDs()
+	if len(targetIDs) > 0 && !alreadyIdentical {
 		appAware := true
 		blockQuic := cfg.BlockQUIC
 		_, err = s.SetupPerUserSmartRouting(SurfsharkPerUserRequest{
 			Mode:                "clean_single",
-			BaseInboundID:       targetIB,
+			BaseInboundID:       targetIDs[0],
+			BaseInboundIDs:      targetIDs,
 			Countries:           countries,
 			Outbounds:           obs,
 			CreateSubBalancer:   false,
@@ -1101,18 +1580,19 @@ func (s *SurfsharkService) RunAutoRotate() (*SurfsharkAutoRotateConfig, error) {
 	}
 
 	best := winners[0]
-	usedKeys := min(len(tags), max(1, len(creds.KeyPool())))
+	usedKeyCount := min(len(tags), availMainKeys)
 	prefix := "Top"
 	if alreadyIdentical {
 		prefix = "Optimal (zero reload) — Top"
 	}
-	summary := fmt.Sprintf("%s %d active (%d keys, MTU %d/%d, MSS 1280+BBR — #1: %s %s %dms, %.1f Mbps)", prefix, len(tags), usedKeys, primaryMTU, backupMTU, best.CountryCode, best.Location, best.PingMs, best.DownloadMbps)
+	summary := fmt.Sprintf("%s %d active (%d keys, %d-%dms, MTU %d/%d — #1: %s %s %dms, jitter %dms, %.1f Mbps)", prefix, len(tags), usedKeyCount, minPing, maxPing, primaryMTU, backupMTU, best.CountryCode, best.Location, best.PingMs, best.JitterMs, best.DownloadMbps)
 	if best.IranPingMs > 0 {
-		summary = fmt.Sprintf("%s %d active (%d keys, MTU %d/%d, MSS 1280+BBR — #1: %s %s Iran %dms, Global %dms, %.1f Mbps)", prefix, len(tags), usedKeys, primaryMTU, backupMTU, best.CountryCode, best.Location, best.IranPingMs, best.PingMs, best.DownloadMbps)
+		summary = fmt.Sprintf("%s %d active (%d keys, %d-%dms, MTU %d/%d — #1: %s %s Iran %dms, Global %dms, %.1f Mbps)", prefix, len(tags), usedKeyCount, minPing, maxPing, primaryMTU, backupMTU, best.CountryCode, best.Location, best.IranPingMs, best.PingMs, best.DownloadMbps)
 	}
 	creds.AutoRotate.LastRotateAt = time.Now().Unix()
 	creds.AutoRotate.LastRotateSummary = summary
 	creds.AutoRotate.LastRotateTags = tags
+	creds.KeyAudit = nil
 	if raw, mErr := json.Marshal(creds); mErr == nil {
 		_ = s.SetSurfshark(string(raw))
 	}
@@ -1168,7 +1648,7 @@ func fetchLiveSurfsharkObservatory(tmpl string) map[string]service.ObsTagSnapsho
 		if tag == "" {
 			tag = key
 		}
-		if !strings.HasPrefix(tag, "surfshark-") {
+		if !isSurfsharkManagedOutboundTag(tag) {
 			continue
 		}
 		out[tag] = service.ObsTagSnapshot{
@@ -1180,79 +1660,144 @@ func fetchLiveSurfsharkObservatory(tmpl string) map[string]service.ObsTagSnapsho
 	return out
 }
 
-// GuardStickyBalancer pins surfshark-auto onto the best healthy outbound and
-// only switches on failure/timeout (>350ms) or sustained degradation (>=40ms
-// and <=0.65x delay for 2 consecutive ticks), preventing IP ping-pong.
+func guardOneStickyBalancer(
+	xraySvc *service.XrayService,
+	balTag string,
+	obs map[string]service.ObsTagSnapshot,
+	tagFilter func(string) bool,
+	maxHealthyDelay int64,
+	candidate *string,
+	streak *int,
+) (total int, alive int, dead int) {
+	statuses, err := xraySvc.GetBalancersStatus([]string{balTag})
+	if err != nil || len(statuses) == 0 || !statuses[0].Running {
+		return 0, 0, 0
+	}
+	pinned := strings.TrimSpace(statuses[0].Override)
+
+	var bestTag string
+	var bestDelay int64
+	filtered := make(map[string]service.ObsTagSnapshot)
+	for tag, snap := range obs {
+		if !tagFilter(tag) {
+			continue
+		}
+		filtered[tag] = snap
+		total++
+		if !snap.Alive || snap.Delay <= 0 {
+			dead++
+			continue
+		}
+		alive++
+		if bestTag == "" || snap.Delay < bestDelay {
+			bestTag = tag
+			bestDelay = snap.Delay
+		}
+	}
+	if len(filtered) == 0 || bestTag == "" {
+		if pinned != "" {
+			_ = xraySvc.OverrideBalancer(balTag, "")
+		}
+		*candidate = ""
+		*streak = 0
+		return total, alive, dead
+	}
+	if pinned == "" {
+		_ = xraySvc.OverrideBalancer(balTag, bestTag)
+		*candidate = ""
+		*streak = 0
+		return total, alive, dead
+	}
+	pinnedSnap, ok := filtered[pinned]
+	if !ok || !pinnedSnap.Alive || pinnedSnap.Delay <= 0 || pinnedSnap.Delay > maxHealthyDelay || (bestDelay < 60 && pinnedSnap.Delay > 115) {
+		if bestTag != pinned {
+			_ = xraySvc.OverrideBalancer(balTag, bestTag)
+		}
+		*candidate = ""
+		*streak = 0
+		return total, alive, dead
+	}
+	if bestTag != pinned && (pinnedSnap.Delay-bestDelay) >= 40 && float64(bestDelay) <= float64(pinnedSnap.Delay)*0.65 {
+		if *candidate == bestTag {
+			*streak++
+		} else {
+			*candidate = bestTag
+			*streak = 1
+		}
+		if *streak >= 2 {
+			_ = xraySvc.OverrideBalancer(balTag, bestTag)
+			*candidate = ""
+			*streak = 0
+		}
+		return total, alive, dead
+	}
+	*candidate = ""
+	*streak = 0
+	return total, alive, dead
+}
+
+// GuardStickyBalancer pins surfshark-auto and surfshark-yt-auto onto healthy low-latency
+// outbounds with anti-flap hysteresis and triggers emergency rotation when most exits die.
 func (s *SurfsharkService) GuardStickyBalancer() {
 	xraySvc := &service.XrayService{}
 	if !xraySvc.IsXrayRunning() {
 		return
 	}
 	tmpl, err := s.GetXrayConfigTemplate()
-	if err != nil || !strings.Contains(tmpl, "surfshark-auto") {
+	if err != nil {
+		return
+	}
+	hasMain := strings.Contains(tmpl, "surfshark-auto")
+	hasYT := strings.Contains(tmpl, surfsharkYouTubeBalancerTag)
+	if !hasMain && !hasYT {
 		return
 	}
 	obs := fetchLiveSurfsharkObservatory(tmpl)
-	statuses, err := xraySvc.GetBalancersStatus([]string{"surfshark-auto"})
-	if err != nil || len(statuses) == 0 || !statuses[0].Running {
-		return
-	}
-	pinned := strings.TrimSpace(statuses[0].Override)
-
-	var bestTag string
-	var bestDelay int64
-	for tag, snap := range obs {
-		if !snap.Alive || snap.Delay <= 0 {
-			continue
-		}
-		if bestTag == "" || snap.Delay < bestDelay {
-			bestTag = tag
-			bestDelay = snap.Delay
-		}
-	}
 
 	surfsharkGuardMu.Lock()
-	defer surfsharkGuardMu.Unlock()
+	var mainTotal, mainAlive, mainDead int
+	if hasMain {
+		mainTotal, mainAlive, mainDead = guardOneStickyBalancer(
+			xraySvc,
+			"surfshark-auto",
+			obs,
+			func(tag string) bool { return strings.HasPrefix(tag, "surfshark-") },
+			190,
+			&surfsharkDegradeCandidate,
+			&surfsharkDegradeStreak,
+		)
+	}
+	if hasYT {
+		_, _, _ = guardOneStickyBalancer(
+			xraySvc,
+			surfsharkYouTubeBalancerTag,
+			obs,
+			isYouTubeAdFreeOutboundTag,
+			220,
+			&surfsharkYTDegradeCandidate,
+			&surfsharkYTDegradeStreak,
+		)
+	}
+	triggerEmergency := false
+	if hasMain && mainTotal > 0 && (mainAlive == 0 || (mainTotal >= 2 && mainDead*2 >= mainTotal)) {
+		surfsharkDeadPoolStreak++
+		if surfsharkDeadPoolStreak >= 18 && time.Since(surfsharkLastEmergencyRotateAt) >= 15*time.Minute {
+			surfsharkDeadPoolStreak = 0
+			surfsharkLastEmergencyRotateAt = time.Now()
+			triggerEmergency = true
+		}
+	} else {
+		surfsharkDeadPoolStreak = 0
+	}
+	surfsharkGuardMu.Unlock()
 
-	if len(obs) == 0 || bestTag == "" {
-		if pinned != "" {
-			_ = xraySvc.OverrideBalancer("surfshark-auto", "")
+	if triggerEmergency {
+		if creds, cErr := s.GetData(); cErr == nil && creds != nil && creds.HasKey && creds.AutoRotate.Enabled {
+			go func() {
+				_, _ = s.RunAutoRotate()
+			}()
 		}
-		surfsharkDegradeCandidate = ""
-		surfsharkDegradeStreak = 0
-		return
 	}
-	if pinned == "" {
-		_ = xraySvc.OverrideBalancer("surfshark-auto", bestTag)
-		surfsharkDegradeCandidate = ""
-		surfsharkDegradeStreak = 0
-		return
-	}
-	pinnedSnap, ok := obs[pinned]
-	if !ok || !pinnedSnap.Alive || pinnedSnap.Delay <= 0 || pinnedSnap.Delay > 220 || (bestDelay < 60 && pinnedSnap.Delay > 115) {
-		if bestTag != pinned {
-			_ = xraySvc.OverrideBalancer("surfshark-auto", bestTag)
-		}
-		surfsharkDegradeCandidate = ""
-		surfsharkDegradeStreak = 0
-		return
-	}
-	if bestTag != pinned && (pinnedSnap.Delay-bestDelay) >= 40 && float64(bestDelay) <= float64(pinnedSnap.Delay)*0.65 {
-		if surfsharkDegradeCandidate == bestTag {
-			surfsharkDegradeStreak++
-		} else {
-			surfsharkDegradeCandidate = bestTag
-			surfsharkDegradeStreak = 1
-		}
-		if surfsharkDegradeStreak >= 2 {
-			_ = xraySvc.OverrideBalancer("surfshark-auto", bestTag)
-			surfsharkDegradeCandidate = ""
-			surfsharkDegradeStreak = 0
-		}
-		return
-	}
-	surfsharkDegradeCandidate = ""
-	surfsharkDegradeStreak = 0
 }
 
 // CheckAndRunScheduledRotate runs Autopilot rotation only when due AND the
@@ -1312,6 +1857,9 @@ func (s *SurfsharkService) GetData() (*SurfsharkCredentials, error) {
 			IntervalHours: 6,
 			TopN:          3,
 			Scope:         "nearby",
+			MinPingMs:     30,
+			MaxPingMs:     190,
+			MaxJitterMs:   20,
 			BlockQUIC:     true,
 		},
 	}
@@ -1326,9 +1874,21 @@ func (s *SurfsharkService) GetData() (*SurfsharkCredentials, error) {
 				creds.DNS = slices.Clone(surfsharkDefaultDNS)
 			}
 			creds.Address = normalizeSurfsharkAddress(creds.Address)
+			if creds.AutoRotate.MinPingMs <= 0 {
+				creds.AutoRotate.MinPingMs = 30
+			}
+			if creds.AutoRotate.MaxPingMs <= 0 {
+				creds.AutoRotate.MaxPingMs = 190
+			}
+			if creds.AutoRotate.MaxJitterMs <= 0 {
+				creds.AutoRotate.MaxJitterMs = 20
+			}
 		}
 	}
 	creds.KernelTunSupported = !xray.KernelTunBlocked()
+	if tpl, tErr := s.GetXrayConfigTemplate(); tErr == nil {
+		creds.KeyAudit = AuditKeyUsage(creds, tpl)
+	}
 	return creds, nil
 }
 
@@ -2432,20 +2992,10 @@ func (s *SurfsharkService) SetupPerUserSmartRouting(req SurfsharkPerUserRequest)
 
 	switch mode {
 	case "clean_single":
-		if req.BaseInboundID <= 0 {
-			return nil, common.NewError("baseInboundId is required in clean_single mode")
+		targetIDs := req.effectiveBaseInboundIDs()
+		if len(targetIDs) == 0 {
+			return nil, common.NewError("baseInboundId or baseInboundIds is required in clean_single mode")
 		}
-		var base model.Inbound
-		if err := db.First(&base, req.BaseInboundID).Error; err != nil {
-			return nil, common.NewErrorf("base inbound %d not found: %v", req.BaseInboundID, err)
-		}
-		baseInboundTag = base.Tag
-
-		// Enable anti-stall sniffing and TCP keepalive sockopt (idempotent for hot-apply).
-		ensureInboundAntiTimeout(&base)
-
-		// Remove managed ss-smart-* override hosts & SubBalancer so client sub shows STRICTLY 1 clean config.
-		_ = db.Where("inbound_id = ? AND group_id LIKE ?", base.Id, "ss-smart-%").Delete(&model.Host{}).Error
 		sbSvc := &service.SubBalancerService{}
 		if list, err := sbSvc.List(); err == nil {
 			for _, item := range list {
@@ -2454,8 +3004,19 @@ func (s *SurfsharkService) SetupPerUserSmartRouting(req SurfsharkPerUserRequest)
 				}
 			}
 		}
-		inboundIDs = []int{base.Id}
-		inboundTags = []string{base.Tag}
+		for _, id := range targetIDs {
+			var base model.Inbound
+			if err := db.First(&base, id).Error; err != nil {
+				return nil, common.NewErrorf("base inbound %d not found: %v", id, err)
+			}
+			ensureInboundAntiTimeout(&base)
+			_ = db.Where("inbound_id = ? AND group_id LIKE ?", base.Id, "ss-smart-%").Delete(&model.Host{}).Error
+			inboundIDs = append(inboundIDs, base.Id)
+			inboundTags = append(inboundTags, base.Tag)
+		}
+		if len(inboundTags) > 0 {
+			baseInboundTag = inboundTags[0]
+		}
 
 	case "single_port":
 		if req.BaseInboundID <= 0 {
@@ -2701,7 +3262,7 @@ func (s *SurfsharkService) SetupPerUserSmartRouting(req SurfsharkPerUserRequest)
 	if appAware && len(outTags) > 0 {
 		delete(cfg, "burstObservatory")
 		cfg["observatory"] = map[string]any{
-			"subjectSelector":   []string{"surfshark-"},
+			"subjectSelector":   []string{"surfshark-", surfsharkYouTubeTagPrefix},
 			"probeURL":          "https://www.google.com/generate_204",
 			"probeInterval":     "15s",
 			"enableConcurrency": true,
@@ -2750,7 +3311,7 @@ func (s *SurfsharkService) SetupPerUserSmartRouting(req SurfsharkPerUserRequest)
 			otherRules = append(otherRules, er)
 			continue
 		}
-		if outStr, _ := m["outboundTag"].(string); outStr == surfsharkYouTubeAdFreeTag {
+		if isYouTubeAdFreeRule(m) {
 			ytRules = append(ytRules, er)
 			continue
 		}
@@ -2829,24 +3390,31 @@ func (s *SurfsharkService) SetupPerUserSmartRouting(req SurfsharkPerUserRequest)
 		"outboundTag": "blocked",
 	})
 	if len(ytRules) > 0 {
-		if _, ok := outIndexByTag[surfsharkYouTubeAdFreeTag]; ok {
+		hasYTOut := false
+		for tag := range outIndexByTag {
+			if isYouTubeAdFreeOutboundTag(tag) {
+				hasYTOut = true
+				break
+			}
+		}
+		if hasYTOut {
 			filtered = append(filtered, ytRules...)
 		}
 	}
 	for _, r := range routes {
 		filtered = append(filtered, r)
 	}
-	if (mode == "single_port" || mode == "clean_single") && baseInboundTag != "" && len(outTags) > 0 {
+	if (mode == "single_port" || mode == "clean_single") && len(inboundTags) > 0 && len(outTags) > 0 {
 		if appAware && len(outTags) >= 1 {
 			filtered = append(filtered, map[string]any{
 				"type":        "field",
-				"inboundTag":  []string{baseInboundTag},
+				"inboundTag":  inboundTags,
 				"balancerTag": "surfshark-auto",
 			})
 		} else {
 			filtered = append(filtered, map[string]any{
 				"type":        "field",
-				"inboundTag":  []string{baseInboundTag},
+				"inboundTag":  inboundTags,
 				"outboundTag": outTags[0],
 			})
 		}
@@ -2890,6 +3458,9 @@ func (s *SurfsharkService) SetupPerUserSmartRouting(req SurfsharkPerUserRequest)
 		SinglePortHosts: singlePortHosts,
 		RoutingRulesAdd: len(routes),
 	}
+	if creds, cErr := s.GetData(); cErr == nil && creds != nil {
+		result.KeyConflicts = AuditKeyUsage(creds, string(updatedTpl)).Conflicts
+	}
 
 	if req.CreateSubBalancer && len(inboundIDs) > 0 {
 		remark := strings.TrimSpace(req.BalancerRemark)
@@ -2929,9 +3500,8 @@ func (s *SurfsharkService) SetupPerUserSmartRouting(req SurfsharkPerUserRequest)
 	return result, nil
 }
 
-// SetupYouTubeAdFree manages the dedicated Ad-Free YouTube Surfshark outbound
-// (tag "ss-yt-adfree", isolated from "surfshark-" auto-balancers and pruning)
-// and optional geosite:youtube split-routing rule.
+// SetupYouTubeAdFree manages dedicated Ad-Free YouTube Surfshark outbounds (ss-yt-*),
+// a leastPing balancer (surfshark-yt-auto) when 2+ exits are active, and geosite:youtube routing.
 func (s *SurfsharkService) SetupYouTubeAdFree(req SurfsharkYouTubeAdFreeRequest) (*SurfsharkYouTubeAdFreeConfig, error) {
 	creds, err := s.GetData()
 	if err != nil {
@@ -2959,27 +3529,42 @@ func (s *SurfsharkService) SetupYouTubeAdFree(req SurfsharkYouTubeAdFreeRequest)
 	removeYTRules := func(rules []any) []any {
 		out := make([]any, 0, len(rules))
 		for _, er := range rules {
-			if m, ok := er.(map[string]any); ok {
-				if ot, _ := m["outboundTag"].(string); ot == surfsharkYouTubeAdFreeTag {
-					continue
-				}
+			if m, ok := er.(map[string]any); ok && isYouTubeAdFreeRule(m) {
+				continue
 			}
 			out = append(out, er)
 		}
 		return out
 	}
-
-	if !req.Enabled {
-		pruned := make([]any, 0, len(rawOutbounds))
-		for _, ro := range rawOutbounds {
+	removeYTBalancers := func(rawBal []any) []any {
+		out := make([]any, 0, len(rawBal))
+		for _, rb := range rawBal {
+			if m, ok := rb.(map[string]any); ok {
+				if t, _ := m["tag"].(string); t == surfsharkYouTubeBalancerTag {
+					continue
+				}
+			}
+			out = append(out, rb)
+		}
+		return out
+	}
+	stripYTOutbounds := func(obs []any) []any {
+		pruned := make([]any, 0, len(obs))
+		for _, ro := range obs {
 			if m, ok := ro.(map[string]any); ok {
-				if t, _ := m["tag"].(string); t == surfsharkYouTubeAdFreeTag {
+				if t, _ := m["tag"].(string); isYouTubeAdFreeOutboundTag(t) {
 					continue
 				}
 			}
 			pruned = append(pruned, ro)
 		}
-		cfg["outbounds"] = pruned
+		return pruned
+	}
+
+	if !req.Enabled {
+		cfg["outbounds"] = stripYTOutbounds(rawOutbounds)
+		rawBal, _ := routing["balancers"].([]any)
+		routing["balancers"] = removeYTBalancers(rawBal)
 		routing["rules"] = removeYTRules(existingRules)
 		updatedTpl, mErr := json.MarshalIndent(cfg, "", "  ")
 		if mErr != nil {
@@ -2989,7 +3574,11 @@ func (s *SurfsharkService) SetupYouTubeAdFree(req SurfsharkYouTubeAdFreeRequest)
 			return nil, err
 		}
 		creds.YouTubeAdFree.Enabled = false
+		creds.YouTubeAdFree.BalancerTag = ""
+		creds.YouTubeAdFree.ActiveTags = nil
+		creds.YouTubeAdFree.KeyConflictWarning = ""
 		creds.YouTubeAdFree.UpdatedAt = time.Now().Unix()
+		creds.KeyAudit = nil
 		if raw, rErr := json.Marshal(creds); rErr == nil {
 			_ = s.SetSurfshark(string(raw))
 		}
@@ -3011,10 +3600,34 @@ func (s *SurfsharkService) SetupYouTubeAdFree(req SurfsharkYouTubeAdFreeRequest)
 	if len(codes) == 0 {
 		codes = slices.Clone(surfsharkYouTubeAdFreeCountries)
 	}
+	maxLocs := req.MaxLocations
+	if maxLocs <= 0 {
+		maxLocs = 2
+	}
+	if maxLocs > 4 {
+		maxLocs = 4
+	}
 
-	var winner SurfsharkCluster
-	var winPing int64
-	var winMbps float64
+	nonYTOutbounds := stripYTOutbounds(rawOutbounds)
+	usedKeys := make(map[string]bool)
+	for _, ro := range nonYTOutbounds {
+		if m, ok := ro.(map[string]any); ok {
+			if p, _ := m["protocol"].(string); p == "wireguard" {
+				if st, ok := m["settings"].(map[string]any); ok {
+					if sk, _ := st["secretKey"].(string); strings.TrimSpace(sk) != "" {
+						usedKeys[strings.TrimSpace(sk)] = true
+					}
+				}
+			}
+		}
+	}
+
+	type ytWinner struct {
+		cluster SurfsharkCluster
+		pingMs  int64
+		mbps    float64
+	}
+	var winners []ytWinner
 	if cn := strings.TrimSpace(req.ConnectionName); cn != "" {
 		clusters, cErr := s.GetClusters(false)
 		if cErr != nil {
@@ -3023,7 +3636,14 @@ func (s *SurfsharkService) SetupYouTubeAdFree(req SurfsharkYouTubeAdFreeRequest)
 		found := false
 		for _, cl := range clusters {
 			if strings.EqualFold(cl.ConnectionName, cn) {
-				winner = cl
+				if creds.ResolveDirectIP {
+					ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+					if ip, dErr := ResolveSurfsharkHostIP(ctx, cl.ConnectionName); dErr == nil && ip != "" {
+						cl.ResolvedIP = ip
+					}
+					cancel()
+				}
+				winners = append(winners, ytWinner{cluster: cl})
 				found = true
 				break
 			}
@@ -3031,38 +3651,49 @@ func (s *SurfsharkService) SetupYouTubeAdFree(req SurfsharkYouTubeAdFreeRequest)
 		if !found {
 			return nil, common.NewErrorf("Surfshark cluster %q not found", cn)
 		}
-		if creds.ResolveDirectIP {
-			ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
-			if ip, dErr := ResolveSurfsharkHostIP(ctx, winner.ConnectionName); dErr == nil && ip != "" {
-				winner.ResolvedIP = ip
-			}
-			cancel()
-		}
 	} else {
 		bench, bErr := s.RunBenchmark(SurfsharkBenchmarkRequest{
 			CountryCodes:   codes,
-			MaxServers:     max(2, len(codes)),
+			MaxServers:     max(4, len(codes)*2),
 			SkipMTUSweep:   true,
 			ConnectionMode: creds.ConnectionMode,
 		})
 		if bErr != nil {
 			return nil, bErr
 		}
-		if bench == nil || bench.BestServer == nil || !bench.BestServer.Success {
+		var preferred, fallback []ytWinner
+		for _, b := range bench.ServerResults {
+			if !b.Success {
+				continue
+			}
+			w := ytWinner{
+				cluster: SurfsharkCluster{
+					ConnectionName: b.ConnectionName,
+					Country:        b.Country,
+					CountryCode:    b.CountryCode,
+					Location:       b.Location,
+					PubKey:         b.PubKey,
+					ResolvedIP:     b.ResolvedIP,
+					Load:           b.Load,
+				},
+				pingMs: b.PingMs,
+				mbps:   b.DownloadMbps,
+			}
+			if b.PingMs <= 190 && b.JitterMs <= 25 {
+				preferred = append(preferred, w)
+			} else {
+				fallback = append(fallback, w)
+			}
+		}
+		for _, w := range append(preferred, fallback...) {
+			winners = append(winners, w)
+			if len(winners) >= maxLocs {
+				break
+			}
+		}
+		if len(winners) == 0 {
 			return nil, common.NewError("no reachable Ad-Free YouTube Surfshark server found")
 		}
-		b := bench.BestServer
-		winner = SurfsharkCluster{
-			ConnectionName: b.ConnectionName,
-			Country:        b.Country,
-			CountryCode:    b.CountryCode,
-			Location:       b.Location,
-			PubKey:         b.PubKey,
-			ResolvedIP:     b.ResolvedIP,
-			Load:           b.Load,
-		}
-		winPing = b.PingMs
-		winMbps = b.DownloadMbps
 	}
 
 	mtu := creds.RecommendedMTU
@@ -3072,22 +3703,64 @@ func (s *SurfsharkService) SetupYouTubeAdFree(req SurfsharkYouTubeAdFreeRequest)
 	if creds.ConnectionMode == "tunneled" && mtu > surfsharkDefaultMTU {
 		mtu = surfsharkDefaultMTU
 	}
-	ytOb := BuildWireGuardOutbound(creds, winner, surfsharkYouTubeAdFreeTag, mtu, 25, false)
 
-	replaced := false
-	for i, ro := range rawOutbounds {
-		if m, ok := ro.(map[string]any); ok {
-			if t, _ := m["tag"].(string); t == surfsharkYouTubeAdFreeTag {
-				rawOutbounds[i] = ytOb
-				replaced = true
-				break
+	ytTags := make([]string, 0, len(winners))
+	reusedCount := 0
+	for _, w := range winners {
+		tag := surfsharkYouTubeTagPrefix + strings.TrimPrefix(SanitizeSurfsharkTag(w.cluster.ConnectionName), "surfshark-")
+		if len(winners) == 1 && strings.TrimSpace(req.ConnectionName) != "" {
+			tag = surfsharkYouTubeAdFreeTag
+		}
+		obCreds := *creds
+		var reused bool
+		obCreds.PrivateKey, reused = AllocateUniqueKey(creds, usedKeys, "")
+		if reused {
+			reusedCount++
+		}
+		nonYTOutbounds = append(nonYTOutbounds, BuildWireGuardOutbound(&obCreds, w.cluster, tag, mtu, 25, false))
+		ytTags = append(ytTags, tag)
+	}
+	cfg["outbounds"] = nonYTOutbounds
+
+	rawBal, _ := routing["balancers"].([]any)
+	rawBal = removeYTBalancers(rawBal)
+	balTag := ""
+	if len(ytTags) >= 2 {
+		balTag = surfsharkYouTubeBalancerTag
+		rawBal = append(rawBal, map[string]any{
+			"tag":         surfsharkYouTubeBalancerTag,
+			"selector":    []string{surfsharkYouTubeTagPrefix},
+			"strategy":    map[string]any{"type": "leastPing"},
+			"fallbackTag": ytTags[0],
+		})
+		obsCfg, _ := cfg["observatory"].(map[string]any)
+		if obsCfg == nil {
+			obsCfg = map[string]any{
+				"subjectSelector":   []string{"surfshark-", surfsharkYouTubeTagPrefix},
+				"probeURL":          "https://www.google.com/generate_204",
+				"probeInterval":     "15s",
+				"enableConcurrency": true,
+			}
+			cfg["observatory"] = obsCfg
+		} else {
+			var sels []string
+			hasYT := false
+			if rawSel, ok := obsCfg["subjectSelector"].([]any); ok {
+				for _, v := range rawSel {
+					if sv, ok := v.(string); ok {
+						sels = append(sels, sv)
+						if sv == surfsharkYouTubeTagPrefix {
+							hasYT = true
+						}
+					}
+				}
+			}
+			if !hasYT {
+				obsCfg["subjectSelector"] = append(sels, surfsharkYouTubeTagPrefix)
 			}
 		}
 	}
-	if !replaced {
-		rawOutbounds = append(rawOutbounds, ytOb)
-	}
-	cfg["outbounds"] = rawOutbounds
+	routing["balancers"] = rawBal
 
 	if creds.ResolveDirectIP {
 		ensureCleanSurfsharkDNS(cfg)
@@ -3095,9 +3768,13 @@ func (s *SurfsharkService) SetupYouTubeAdFree(req SurfsharkYouTubeAdFreeRequest)
 	cleanedRules := removeYTRules(existingRules)
 	if mode == "split" {
 		ytRule := map[string]any{
-			"type":        "field",
-			"domain":      []string{"geosite:youtube"},
-			"outboundTag": surfsharkYouTubeAdFreeTag,
+			"type":   "field",
+			"domain": []string{"geosite:youtube"},
+		}
+		if balTag != "" {
+			ytRule["balancerTag"] = balTag
+		} else {
+			ytRule["outboundTag"] = ytTags[0]
 		}
 		insertAt := len(cleanedRules)
 		for i, er := range cleanedRules {
@@ -3140,17 +3817,26 @@ func (s *SurfsharkService) SetupYouTubeAdFree(req SurfsharkYouTubeAdFreeRequest)
 	if err := s.SaveXrayConfigTemplate(string(updatedTpl)); err != nil {
 		return nil, err
 	}
-	creds.YouTubeAdFree = SurfsharkYouTubeAdFreeConfig{
-		Enabled:        true,
-		Mode:           mode,
-		CountryCodes:   codes,
-		OutboundTag:    surfsharkYouTubeAdFreeTag,
-		ActiveCluster:  winner.ConnectionName,
-		ActiveLocation: strings.TrimSpace(fmt.Sprintf("%s - %s", winner.CountryCode, winner.Location)),
-		ActivePingMs:   winPing,
-		ActiveMbps:     winMbps,
-		UpdatedAt:      time.Now().Unix(),
+	primary := winners[0]
+	keyWarn := ""
+	if reusedCount > 0 {
+		keyWarn = fmt.Sprintf("%d YouTube outbound(s) had to reuse an existing WireGuard key; add more keys to your pool to prevent disconnects", reusedCount)
 	}
+	creds.YouTubeAdFree = SurfsharkYouTubeAdFreeConfig{
+		Enabled:            true,
+		Mode:               mode,
+		CountryCodes:       codes,
+		OutboundTag:        ytTags[0],
+		BalancerTag:        balTag,
+		ActiveTags:         ytTags,
+		ActiveCluster:      primary.cluster.ConnectionName,
+		ActiveLocation:     strings.TrimSpace(fmt.Sprintf("%s - %s", primary.cluster.CountryCode, primary.cluster.Location)),
+		ActivePingMs:       primary.pingMs,
+		ActiveMbps:         primary.mbps,
+		KeyConflictWarning: keyWarn,
+		UpdatedAt:          time.Now().Unix(),
+	}
+	creds.KeyAudit = nil
 	if raw, rErr := json.Marshal(creds); rErr == nil {
 		_ = s.SetSurfshark(string(raw))
 	}

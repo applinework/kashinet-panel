@@ -88,7 +88,11 @@ interface SurfsharkAutoRotateConfig {
   topN: number;
   scope: 'nearby' | 'all' | 'custom';
   countryCodes?: string[];
+  minPingMs?: number;
+  maxPingMs?: number;
+  maxJitterMs?: number;
   targetInboundId?: number;
+  targetInboundIds?: number[];
   blockQuic: boolean;
   adaptiveMtu?: boolean;
   lastRotateAt?: number;
@@ -101,14 +105,17 @@ interface SurfsharkYouTubeAdFreeConfig {
   mode: 'split' | 'outbound_only';
   countryCodes?: string[];
   outboundTag?: string;
+  balancerTag?: string;
+  activeTags?: string[];
   activeCluster?: string;
   activeLocation?: string;
   activePingMs?: number;
   activeMbps?: number;
+  keyConflictWarning?: string;
   updatedAt?: number;
 }
 
-const AD_FREE_YT_CODES = ['AL', 'MD', 'BS', 'KH', 'MN', 'MO'];
+const AD_FREE_YT_CODES = ['AL', 'MD', 'BA', 'AM', 'BS', 'KH', 'MN', 'MO'];
 
 interface SurfsharkConfPeer {
   publicKey: string;
@@ -193,6 +200,30 @@ interface SurfsharkKeyEntry {
   publicKey?: string;
 }
 
+interface SurfsharkKeyUsage {
+  label: string;
+  publicKey: string;
+  outbounds?: string[];
+  inbounds?: string[];
+  status: 'free' | 'assigned' | 'conflict';
+}
+
+interface SurfsharkKeyConflict {
+  keyLabel: string;
+  publicKey: string;
+  outbounds?: string[];
+  inbounds?: string[];
+  reason: 'multiple_outbounds' | 'multiple_inbounds' | 'both';
+}
+
+interface SurfsharkKeyAudit {
+  totalKeys: number;
+  assignedKeys: number;
+  freeKeys: number;
+  keyUsage: SurfsharkKeyUsage[];
+  conflicts?: SurfsharkKeyConflict[];
+}
+
 interface SurfsharkData {
   privateKey?: string;
   publicKey?: string;
@@ -208,6 +239,7 @@ interface SurfsharkData {
   recommendedMtu?: number;
   kernelTunSupported?: boolean;
   hasKey?: boolean;
+  keyAudit?: SurfsharkKeyAudit;
 }
 
 interface SurfsharkCluster {
@@ -322,18 +354,81 @@ export default function SurfsharkModal({
   const [extraKeyInput, setExtraKeyInput] = useState<string>('');
   const [extraKeyLabel, setExtraKeyLabel] = useState<string>('');
   const [keysSaving, setKeysSaving] = useState<boolean>(false);
+  const [fixingKeys, setFixingKeys] = useState<boolean>(false);
 
-  const pickKeyForIndex = useCallback(
-    (idx: number): string => {
-      const pool = [
-        data?.privateKey || '',
-        ...(data?.extraKeys || []).map((k) => k.privateKey),
-      ].filter(Boolean);
-      if (pool.length === 0) return data?.privateKey || '';
-      return pool[idx % pool.length];
+  const keyPool = useMemo(() => {
+    const out: SurfsharkKeyEntry[] = [];
+    if (data?.privateKey) {
+      out.push({ label: 'Primary', privateKey: data.privateKey, publicKey: data.publicKey });
+    }
+    for (const k of data?.extraKeys || []) {
+      if (k.privateKey) out.push(k);
+    }
+    return out;
+  }, [data?.privateKey, data?.publicKey, data?.extraKeys]);
+
+  const allocateKeysForBatch = useCallback(
+    (count: number, overwritingTags: string[] = []): string[] => {
+      if (keyPool.length === 0) return Array(count).fill(data?.privateKey || '');
+      const used = new Set<string>();
+      const overwriteSet = new Set(overwritingTags);
+      for (const ob of templateSettings?.outbounds || []) {
+        if (ob.protocol !== 'wireguard') continue;
+        if (ob.tag && overwriteSet.has(ob.tag)) continue;
+        if (isRecord(ob.settings) && typeof ob.settings.secretKey === 'string' && ob.settings.secretKey) {
+          used.add(ob.settings.secretKey);
+        }
+      }
+      const picked: string[] = [];
+      let reusedCount = 0;
+      for (let i = 0; i < count; i++) {
+        const free = keyPool.find((k) => !used.has(k.privateKey));
+        if (free) {
+          used.add(free.privateKey);
+          picked.push(free.privateKey);
+        } else {
+          reusedCount++;
+          picked.push(keyPool[i % keyPool.length].privateKey);
+        }
+      }
+      if (reusedCount > 0) {
+        messageApi.warning(
+          isFa
+            ? `تعداد کلید آزاد کافی نیست؛ ${reusedCount} اوت‌باند با کلید تکراری ساخته می‌شود. برای جلوگیری از قطعی، کلید جدید به استخر اضافه کنید.`
+            : `Not enough free keys; ${reusedCount} outbound(s) will reuse an existing key. Add more keys to avoid disconnects.`,
+        );
+      }
+      return picked;
     },
-    [data?.privateKey, data?.extraKeys],
+    [keyPool, data?.privateKey, templateSettings?.outbounds, messageApi, isFa],
   );
+
+  const handleAutoFixKeys = async () => {
+    setFixingKeys(true);
+    try {
+      const res = await HttpUtil.post('/panel/api/xray/surfshark/autoFixKeys', {}, JSON_OPTS);
+      if (res?.success && res.obj) {
+        const audit = res.obj as SurfsharkKeyAudit;
+        setData((prev) => (prev ? { ...prev, keyAudit: audit } : prev));
+        if (audit.conflicts && audit.conflicts.length > 0) {
+          messageApi.warning(
+            isFa
+              ? `هنوز ${audit.conflicts.length} تداخل کلید باقی مانده — کلید جدید به استخر اضافه کنید.`
+              : `${audit.conflicts.length} key conflict(s) remain — add more WireGuard keys to the pool.`,
+          );
+        } else {
+          messageApi.success(
+            isFa ? 'تمام تداخل‌های کلید برطرف شد!' : 'All key conflicts resolved!',
+          );
+        }
+        onRefreshXrayData?.();
+      } else {
+        messageApi.error(res?.msg || 'Failed to fix key conflicts');
+      }
+    } finally {
+      setFixingKeys(false);
+    }
+  };
 
   const handleSaveExtraKeys = async (nextKeys: SurfsharkKeyEntry[]) => {
     setKeysSaving(true);
@@ -367,14 +462,15 @@ export default function SurfsharkModal({
   const [benchResult, setBenchResult] = useState<BenchmarkResponse | null>(null);
 
   const [phoneOverheadOffset, setPhoneOverheadOffset] = useState<number>(95);
-  const [minPhonePing, setMinPhonePing] = useState<number>(50);
+  const [minPhonePing, setMinPhonePing] = useState<number>(30);
   const [maxPhonePing, setMaxPhonePing] = useState<number>(190);
-  const [maxJitterMs, setMaxJitterMs] = useState<number>(25);
+  const [maxJitterMs, setMaxJitterMs] = useState<number>(20);
   const [minSpeedMbps, setMinSpeedMbps] = useState<number>(20);
   const [onlyPhoneQualified, setOnlyPhoneQualified] = useState<boolean>(false);
 
   const [ytMode, setYtMode] = useState<'split' | 'outbound_only'>('split');
-  const [ytCountries, setYtCountries] = useState<string[]>(['AL', 'MD']);
+  const [ytCountries, setYtCountries] = useState<string[]>(['AL', 'MD', 'BA']);
+  const [ytMaxLocations, setYtMaxLocations] = useState<number>(2);
   const [ytCluster, setYtCluster] = useState<string>('');
   const [ytLoading, setYtLoading] = useState<boolean>(false);
   const [ytBenchLoading, setYtBenchLoading] = useState<boolean>(false);
@@ -383,6 +479,7 @@ export default function SurfsharkModal({
   const [inbounds, setInbounds] = useState<InboundOption[]>([]);
   const [perUserMode, setPerUserMode] = useState<'clean_single' | 'single_port' | 'clone' | 'bind'>('clean_single');
   const [baseInboundId, setBaseInboundId] = useState<number | undefined>(undefined);
+  const [baseInboundIds, setBaseInboundIds] = useState<number[]>([]);
   const [selectedOutTags, setSelectedOutTags] = useState<string[]>([]);
   const [balancerRemark, setBalancerRemark] = useState('Smart Auto-Best (Surfshark)');
   const [appAwareObs, setAppAwareObs] = useState(true);
@@ -400,6 +497,9 @@ export default function SurfsharkModal({
     intervalHours: 6,
     topN: 3,
     scope: 'nearby',
+    minPingMs: 30,
+    maxPingMs: 190,
+    maxJitterMs: 20,
     blockQuic: true,
     adaptiveMtu: true,
   });
@@ -437,7 +537,15 @@ export default function SurfsharkModal({
           topN: d.autoRotate.topN || 6,
           scope: d.autoRotate.scope || 'nearby',
           countryCodes: d.autoRotate.countryCodes,
+          minPingMs: d.autoRotate.minPingMs || 30,
+          maxPingMs: d.autoRotate.maxPingMs || 190,
+          maxJitterMs: d.autoRotate.maxJitterMs || 20,
           targetInboundId: d.autoRotate.targetInboundId,
+          targetInboundIds: d.autoRotate.targetInboundIds?.length
+            ? d.autoRotate.targetInboundIds
+            : d.autoRotate.targetInboundId
+              ? [d.autoRotate.targetInboundId]
+              : [],
           blockQuic: d.autoRotate.blockQuic !== false,
           adaptiveMtu: d.autoRotate.adaptiveMtu !== false,
           lastRotateAt: d.autoRotate.lastRotateAt,
@@ -504,12 +612,16 @@ export default function SurfsharkModal({
         ipMap = res.obj as Record<string, string>;
       }
     }
+    const confKeys = allocateKeysForBatch(
+      peers.length,
+      peers.map((p) => sanitizeTag(p.connectionName)),
+    );
     const obs = peers.map((p, idx) => ({
       tag: sanitizeTag(p.connectionName),
       protocol: 'wireguard',
       streamSettings: { sockopt: { domainStrategy: 'UseIPv4' } },
       settings: {
-        secretKey: idx === 0 ? privKey : pickKeyForIndex(idx),
+        secretKey: idx === 0 && !confKeys[0] ? privKey : confKeys[idx] || privKey,
         address: [addr || data?.address || '10.14.0.2/32'],
         mtu,
         noKernelTun: !(useKernelTun && data?.kernelTunSupported !== false),
@@ -771,7 +883,11 @@ export default function SurfsharkModal({
         setAddingSelected(false);
       }
     }
-    const obs = chosen.map((c, idx) => buildOutbound(c, undefined, ipMap[c.connectionName], pickKeyForIndex(idx)));
+    const chosenKeys = allocateKeysForBatch(
+      chosen.length,
+      chosen.map((c) => sanitizeTag(c.connectionName)),
+    );
+    const obs = chosen.map((c, idx) => buildOutbound(c, undefined, ipMap[c.connectionName], chosenKeys[idx]));
     if (onAddMultipleWithBalancer) {
       onAddMultipleWithBalancer({
         outbounds: obs,
@@ -839,6 +955,10 @@ export default function SurfsharkModal({
     const count = Math.max(1, Math.min(balancerTopN, 50));
     const top = benchResult.serverResults.filter((s) => s.success).slice(0, count);
     if (top.length === 0) return;
+    const topKeys = allocateKeysForBatch(
+      top.length,
+      top.map((s) => sanitizeTag(s.connectionName)),
+    );
     const obs = top.map((s, idx) => ({
       tag: sanitizeTag(s.connectionName),
       protocol: 'wireguard',
@@ -848,7 +968,7 @@ export default function SurfsharkModal({
         },
       },
       settings: {
-        secretKey: pickKeyForIndex(idx),
+        secretKey: topKeys[idx],
         address: [data.address || '10.14.0.2/32'],
         mtu: benchResult.recommendedMtu || mtu,
         noKernelTun: !(useKernelTun && data.kernelTunSupported !== false),
@@ -912,12 +1032,16 @@ export default function SurfsharkModal({
     if (!benchResult || !data?.privateKey || qualifiedPhoneServers.length === 0) return;
     const count = Math.max(1, Math.min(balancerTopN, qualifiedPhoneServers.length));
     const chosen = qualifiedPhoneServers.slice(0, count);
+    const chosenKeys = allocateKeysForBatch(
+      chosen.length,
+      chosen.map((s) => sanitizeTag(s.connectionName)),
+    );
     const obs = chosen.map((s, idx) => ({
       tag: sanitizeTag(s.connectionName),
       protocol: 'wireguard',
       streamSettings: { sockopt: { domainStrategy: 'UseIPv4' } },
       settings: {
-        secretKey: pickKeyForIndex(idx),
+        secretKey: chosenKeys[idx],
         address: [data.address || '10.14.0.2/32'],
         mtu: benchResult.recommendedMtu || mtu,
         noKernelTun: !(useKernelTun && data.kernelTunSupported !== false),
@@ -964,6 +1088,7 @@ export default function SurfsharkModal({
           mode: ytMode,
           countryCodes: ytCountries.length > 0 ? ytCountries : AD_FREE_YT_CODES,
           connectionName: clusterOverride ?? ytCluster,
+          maxLocations: ytMaxLocations,
         },
         JSON_OPTS,
       );
@@ -1115,7 +1240,13 @@ export default function SurfsharkModal({
   };
 
   const handleSetupPerUser = async () => {
-    if ((perUserMode === 'clean_single' || perUserMode === 'single_port' || perUserMode === 'clone') && !baseInboundId) {
+    if (perUserMode === 'clean_single' && baseInboundIds.length === 0 && !baseInboundId) {
+      messageApi.warning(
+        isFa ? 'حداقل یک Inbound انتخاب کنید' : 'Select at least one inbound',
+      );
+      return;
+    }
+    if ((perUserMode === 'single_port' || perUserMode === 'clone') && !baseInboundId) {
       messageApi.warning(
         isFa ? 'یک Inbound پایه انتخاب کنید' : 'Select a base inbound first',
       );
@@ -1137,11 +1268,22 @@ export default function SurfsharkModal({
       const outboundsToPersist = existingSurfshark.filter(
         (o) => typeof o.tag === 'string' && selectedOutTags.includes(o.tag),
       );
+      const effectiveIds =
+        perUserMode === 'clean_single'
+          ? baseInboundIds.length > 0
+            ? baseInboundIds
+            : baseInboundId
+              ? [baseInboundId]
+              : []
+          : baseInboundId
+            ? [baseInboundId]
+            : [];
       const res = await HttpUtil.post(
         '/panel/api/xray/surfshark/perUserSetup',
         {
           mode: perUserMode,
-          baseInboundId: baseInboundId || 0,
+          baseInboundId: effectiveIds[0] || 0,
+          baseInboundIds: effectiveIds,
           countries,
           outbounds: outboundsToPersist,
           createSubBalancer: perUserMode !== 'clean_single',
@@ -1153,11 +1295,21 @@ export default function SurfsharkModal({
         JSON_OPTS,
       );
       if (res?.success) {
-        messageApi.success(
-          isFa
-            ? 'مسیریابی هوشمند به تفکیک کاربر + SubBalancer ساخته شد'
-            : 'Per-user smart routing and leastPing SubBalancer created',
-        );
+        const obj = res.obj as { keyConflicts?: SurfsharkKeyConflict[] } | undefined;
+        if (obj?.keyConflicts && obj.keyConflicts.length > 0) {
+          messageApi.warning(
+            isFa
+              ? `هشدار: ${obj.keyConflicts.length} کلید روی چند اوت‌باند/اینباند همزمان استفاده شده است.`
+              : `Warning: ${obj.keyConflicts.length} key conflict(s) detected across outbounds/inbounds.`,
+          );
+        } else {
+          messageApi.success(
+            isFa
+              ? 'مسیریابی هوشمند و بالانسر خودکار متصل شد'
+              : 'Smart routing and auto-balancer applied',
+          );
+        }
+        void loadAccount();
         onRefreshXrayData?.();
       } else {
         messageApi.error(res?.msg || 'Setup failed');
@@ -1260,6 +1412,38 @@ export default function SurfsharkModal({
           {isFa ? `تعداد کلاسترهای زنده: ${clusters.length}` : `Live clusters: ${clusters.length}`}
         </Text>
       </div>
+
+      {data?.keyAudit?.conflicts && data.keyAudit.conflicts.length > 0 && (
+        <Alert
+          type="error"
+          showIcon
+          style={{ marginBottom: 12 }}
+          message={
+            isFa
+              ? `هشدار تداخل کلید! ${data.keyAudit.conflicts.length} کلید روی چند اوت‌باند/اینباند همزمان استفاده شده است`
+              : `Key Conflict Warning! ${data.keyAudit.conflicts.length} key(s) shared across multiple outbounds/inbounds`
+          }
+          description={
+            <Space direction="vertical" size={4} style={{ width: '100%' }}>
+              {data.keyAudit.conflicts.map((c, idx) => (
+                <Text key={`${c.publicKey}-${idx}`} style={{ fontSize: 12 }}>
+                  <strong>{c.keyLabel}</strong>: {(c.outbounds || []).join(', ')}
+                  {c.inbounds && c.inbounds.length > 0 ? ` (Inbounds: ${c.inbounds.join(', ')})` : ''}
+                </Text>
+              ))}
+              <Button
+                size="small"
+                type="primary"
+                danger
+                loading={fixingKeys}
+                onClick={() => void handleAutoFixKeys()}
+              >
+                {isFa ? 'تخصیص خودکار کلید یکتا' : 'Auto-Fix Keys'}
+              </Button>
+            </Space>
+          }
+        />
+      )}
 
       <Tabs
         activeKey={activeTab}
@@ -1392,17 +1576,36 @@ export default function SurfsharkModal({
                       </Button>
                     </Space>
                     <Space wrap>
+                      {(data?.keyAudit?.keyUsage || []).map((ku, idx) => {
+                        const color =
+                          ku.status === 'conflict' ? 'red' : ku.status === 'assigned' ? 'blue' : 'green';
+                        const labelText =
+                          ku.status === 'conflict'
+                            ? isFa
+                              ? `تداخل: ${(ku.outbounds || []).join(', ')}`
+                              : `CONFLICT: ${(ku.outbounds || []).join(', ')}`
+                            : ku.status === 'assigned'
+                              ? (ku.outbounds || []).join(', ')
+                              : isFa
+                                ? 'آزاد'
+                                : 'Free';
+                        return (
+                          <Tag key={`${ku.publicKey}-${idx}`} color={color}>
+                            {ku.label}: {labelText}
+                          </Tag>
+                        );
+                      })}
                       {(data?.extraKeys || []).map((k, idx) => (
                         <Tag
                           key={`${k.publicKey || k.privateKey}-${idx}`}
                           closable
-                          color="blue"
+                          color="default"
                           onClose={() => {
                             const next = (data?.extraKeys || []).filter((_, i) => i !== idx);
                             void handleSaveExtraKeys(next);
                           }}
                         >
-                          {k.label || `Key-${idx + 2}`}: {(k.publicKey || k.privateKey).slice(0, 10)}…
+                          {isFa ? 'حذف' : 'Remove'} {k.label || `Key-${idx + 2}`}
                         </Tag>
                       ))}
                       {!(data?.extraKeys && data.extraKeys.length > 0) && (
@@ -1740,8 +1943,8 @@ export default function SurfsharkModal({
                       size="small"
                       title={
                         isFa
-                          ? 'فیلتر هوشمند پینگ گوشی (۶۰ تا ۱۹۰ms) + بدون پرش پینگ + سرعت بالا'
-                          : 'Smart Phone Ping (60–190ms) + Zero-Jitter + High-Speed Selector'
+                          ? 'فیلتر هوشمند پینگ گوشی (۳۰ تا ۱۹۰ms) + بدون پرش پینگ + سرعت بالا'
+                          : 'Smart Phone Ping (30–190ms) + Zero-Jitter + High-Speed Selector'
                       }
                     >
                       <Space wrap size={[10, 8]}>
@@ -1945,7 +2148,23 @@ export default function SurfsharkModal({
                   </Radio.Button>
                 </Radio.Group>
 
-                {(perUserMode === 'clean_single' || perUserMode === 'single_port' || perUserMode === 'clone') && (
+                {perUserMode === 'clean_single' && (
+                  <Select
+                    mode="multiple"
+                    style={{ width: '100%' }}
+                    placeholder={isFa ? 'انتخاب همه Inboundهایی که به بالانسر هوشمند وصل شوند' : 'Select Inbounds to auto-route to Surfshark balancer'}
+                    value={baseInboundIds}
+                    onChange={(vals: number[]) => {
+                      setBaseInboundIds(vals);
+                      setBaseInboundId(vals[0]);
+                    }}
+                    options={inbounds.map((ib) => ({
+                      value: ib.id,
+                      label: `${ib.remark || ib.tag} (${ib.protocol}:${ib.port})`,
+                    }))}
+                  />
+                )}
+                {(perUserMode === 'single_port' || perUserMode === 'clone') && (
                   <Select
                     style={{ width: '100%' }}
                     placeholder={isFa ? 'انتخاب Inbound پایه (مستقیم یا پشت nginx-pro)' : 'Select Base Inbound'}
@@ -2125,12 +2344,45 @@ export default function SurfsharkModal({
                           : 'Zero-Downtime Adaptive MTU / TCP MSS (1280) + BBR'}
                       </Text>
                     </Space>
+                    <Space wrap>
+                      <InputNumber
+                        min={10}
+                        max={200}
+                        addonBefore={isFa ? 'پینگ از' : 'Min ms'}
+                        value={autoRotate.minPingMs ?? 30}
+                        onChange={(v) => setAutoRotate((prev) => ({ ...prev, minPingMs: v ?? 30 }))}
+                        style={{ width: 130 }}
+                      />
+                      <InputNumber
+                        min={50}
+                        max={500}
+                        addonBefore={isFa ? 'پینگ تا' : 'Max ms'}
+                        value={autoRotate.maxPingMs ?? 190}
+                        onChange={(v) => setAutoRotate((prev) => ({ ...prev, maxPingMs: v ?? 190 }))}
+                        style={{ width: 130 }}
+                      />
+                      <InputNumber
+                        min={5}
+                        max={100}
+                        addonBefore={isFa ? 'پرش ≤' : 'Jitter ≤'}
+                        value={autoRotate.maxJitterMs ?? 20}
+                        onChange={(v) => setAutoRotate((prev) => ({ ...prev, maxJitterMs: v ?? 20 }))}
+                        style={{ width: 130 }}
+                      />
+                    </Space>
                     <Select
+                      mode="multiple"
                       allowClear
                       style={{ width: '100%' }}
-                      placeholder={isFa ? 'Inbound هدف (مثلاً auto:2057)' : 'Target Single Inbound'}
-                      value={autoRotate.targetInboundId}
-                      onChange={(v) => setAutoRotate((prev) => ({ ...prev, targetInboundId: v }))}
+                      placeholder={isFa ? 'Inboundهای هدف برای اتصال خودکار به بالانسر' : 'Target Inbounds for auto-routing'}
+                      value={autoRotate.targetInboundIds ?? (autoRotate.targetInboundId ? [autoRotate.targetInboundId] : [])}
+                      onChange={(vals: number[]) =>
+                        setAutoRotate((prev) => ({
+                          ...prev,
+                          targetInboundIds: vals,
+                          targetInboundId: vals[0],
+                        }))
+                      }
                       options={inbounds.map((ib) => ({
                         value: ib.id,
                         label: `${ib.remark || ib.tag} (${ib.protocol}:${ib.port})`,
@@ -2182,9 +2434,21 @@ export default function SurfsharkModal({
                     showIcon
                     message={
                       isFa
-                        ? `فعال: ${data.youtubeAdFree.activeLocation || data.youtubeAdFree.activeCluster} (${data.youtubeAdFree.mode === 'split' ? 'تفکیک هوشمند geosite:youtube' : 'اوت‌باند مجزا ss-yt-adfree'})`
-                        : `Active: ${data.youtubeAdFree.activeLocation || data.youtubeAdFree.activeCluster} (${data.youtubeAdFree.mode})`
+                        ? `فعال: ${data.youtubeAdFree.activeLocation || data.youtubeAdFree.activeCluster} (${data.youtubeAdFree.balancerTag ? `بالانسر ${data.youtubeAdFree.balancerTag}` : data.youtubeAdFree.outboundTag || 'ss-yt-adfree'})`
+                        : `Active: ${data.youtubeAdFree.activeLocation || data.youtubeAdFree.activeCluster} (${data.youtubeAdFree.balancerTag || data.youtubeAdFree.mode})`
                     }
+                    description={
+                      data.youtubeAdFree.activeTags && data.youtubeAdFree.activeTags.length > 0
+                        ? data.youtubeAdFree.activeTags.join(', ')
+                        : undefined
+                    }
+                  />
+                )}
+                {data?.youtubeAdFree?.keyConflictWarning && (
+                  <Alert
+                    type="warning"
+                    showIcon
+                    message={data.youtubeAdFree.keyConflictWarning}
                   />
                 )}
 
@@ -2240,6 +2504,14 @@ export default function SurfsharkModal({
                 </Row>
 
                 <Space wrap>
+                  <InputNumber
+                    min={1}
+                    max={4}
+                    addonBefore={isFa ? 'تعداد لوکیشن بالانسر' : 'YT Balancer Nodes'}
+                    value={ytMaxLocations}
+                    onChange={(v) => setYtMaxLocations(v ?? 2)}
+                    style={{ width: 190 }}
+                  />
                   <Button
                     type="primary"
                     icon={<ThunderboltOutlined />}
