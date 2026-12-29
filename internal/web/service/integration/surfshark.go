@@ -2988,7 +2988,6 @@ func (s *SurfsharkService) SetupPerUserSmartRouting(req SurfsharkPerUserRequest)
 		}
 	}
 	singlePortHosts := 0
-	baseInboundTag := ""
 
 	switch mode {
 	case "clean_single":
@@ -3014,9 +3013,6 @@ func (s *SurfsharkService) SetupPerUserSmartRouting(req SurfsharkPerUserRequest)
 			inboundIDs = append(inboundIDs, base.Id)
 			inboundTags = append(inboundTags, base.Tag)
 		}
-		if len(inboundTags) > 0 {
-			baseInboundTag = inboundTags[0]
-		}
 
 	case "single_port":
 		if req.BaseInboundID <= 0 {
@@ -3029,7 +3025,6 @@ func (s *SurfsharkService) SetupPerUserSmartRouting(req SurfsharkPerUserRequest)
 		if base.Protocol != model.VLESS {
 			return nil, common.NewError("single_port vlessRoute mode requires a VLESS base inbound; use clone/bind for other protocols")
 		}
-		baseInboundTag = base.Tag
 
 		// Enable anti-stall sniffing and TCP keepalive sockopt (idempotent for hot-apply).
 		ensureInboundAntiTimeout(&base)
