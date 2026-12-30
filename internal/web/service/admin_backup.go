@@ -281,9 +281,22 @@ func pruneAdminBackupDB(tmpDB *gorm.DB, targetUser *model.User, role *model.Admi
 			}
 		}
 
+		if !tx.Migrator().HasTable(&model.AdminRole{}) {
+			if err := tx.AutoMigrate(&model.AdminRole{}); err != nil {
+				return err
+			}
+		}
 		var ownerRole model.AdminRole
 		if err := tx.Where("slug = ? OR owner_role = ?", model.AdminRoleSlugOwner, true).Order("id ASC").First(&ownerRole).Error; err != nil {
-			return err
+			defaults := model.DefaultAdminRoles()
+			for i := range defaults {
+				if err := tx.Create(&defaults[i]).Error; err != nil {
+					return err
+				}
+			}
+			if err := tx.Where("slug = ? OR owner_role = ?", model.AdminRoleSlugOwner, true).Order("id ASC").First(&ownerRole).Error; err != nil {
+				return err
+			}
 		}
 		if err := tx.Where("id <> ?", targetUser.Id).Delete(&model.User{}).Error; err != nil {
 			return err
