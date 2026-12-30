@@ -388,6 +388,8 @@ func bringUpIKEv2Linux(t *SurfsharkIKEv2Tunnel, cfg SurfsharkIKEv2Config) error 
 	if out, err := exec.Command("ip", "rule", "add", "from", vip, "table", strconv.Itoa(t.TableID), "priority", strconv.Itoa(t.RulePriority)).CombinedOutput(); err != nil {
 		return fmt.Errorf("failed to add policy rule: %w (%s)", err, strings.TrimSpace(string(out)))
 	}
+	_ = exec.Command("ip", "rule", "del", "oif", t.InterfaceName, "table", strconv.Itoa(t.TableID)).Run()
+	_ = exec.Command("ip", "rule", "add", "oif", t.InterfaceName, "table", strconv.Itoa(t.TableID), "priority", strconv.Itoa(t.RulePriority+1)).Run()
 
 	if ipOut, err := exec.Command("curl", "--interface", t.InterfaceName, "-s", "--max-time", "8", "https://api.ipify.org").Output(); err == nil {
 		t.ExitIP = strings.TrimSpace(string(ipOut))
@@ -404,6 +406,9 @@ func tearDownIKEv2Linux(t SurfsharkIKEv2Tunnel) {
 	_ = exec.Command("swanctl", "--terminate", "--ike", "kashinet-"+t.ID).Run()
 	if t.VirtualIP != "" && t.TableID > 0 {
 		_ = exec.Command("ip", "rule", "del", "from", t.VirtualIP, "table", strconv.Itoa(t.TableID)).Run()
+	}
+	if t.InterfaceName != "" && t.TableID > 0 {
+		_ = exec.Command("ip", "rule", "del", "oif", t.InterfaceName, "table", strconv.Itoa(t.TableID)).Run()
 	}
 	if t.TableID > 0 {
 		_ = exec.Command("ip", "route", "flush", "table", strconv.Itoa(t.TableID)).Run()
@@ -918,6 +923,13 @@ func (s *SurfsharkService) ProbeIKEv2Location(req SurfsharkIKEv2ProbeRequest) (*
 		if bps, pErr := strconv.ParseFloat(strings.TrimSpace(string(spOut)), 64); pErr == nil && bps > 0 {
 			res.DownloadMbps = float64(int((bps*8/1_000_000)*100)) / 100
 		}
+	}
+
+	if res.LatencyMs == 0 && !res.Packet64kOK && res.DownloadMbps == 0 {
+		res.Connected = false
+		res.EstPhonePingMs = 0
+		res.Message = "No traffic via xfrm99"
+		return res, nil
 	}
 
 	iranAddr := strings.TrimSpace(req.IranRelayAddr)

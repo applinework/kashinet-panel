@@ -1347,17 +1347,38 @@ export default function SurfsharkModal({
   }, [open, ikev2TimerMin, handleTestAllIkev2Tunnels]);
 
   const handleScanIkev2Locations = async () => {
-    const preferred = ['DE', 'NL', 'TR', 'AT', 'FR', 'CH', 'RO', 'BG', 'PL', 'GB', 'IT', 'SE', 'FI'];
-    const pool = [...clusters]
-      .filter((c) => preferred.includes(c.countryCode))
-      .sort((a, b) => (a.load || 0) - (b.load || 0));
-    const seenCountry = new Set<string>();
+    const tier1Hubs = [
+      'de-fra.prod.surfshark.com',
+      'nl-ams.prod.surfshark.com',
+      'fr-par.prod.surfshark.com',
+      'tr-ist.prod.surfshark.com',
+      'at-vie.prod.surfshark.com',
+      'ch-zur.prod.surfshark.com',
+      'gb-lon.prod.surfshark.com',
+      'it-mil.prod.surfshark.com',
+      'ro-buc.prod.surfshark.com',
+      'pl-waw.prod.surfshark.com',
+      'de-ber.prod.surfshark.com',
+      'se-sto.prod.surfshark.com',
+    ];
+    const seenHost = new Set<string>();
     const targets: SurfsharkCluster[] = [];
-    for (const c of pool) {
+    for (const host of tier1Hubs) {
       if (targets.length >= ikev2ScanCount) break;
-      if (!seenCountry.has(c.countryCode)) {
-        seenCountry.add(c.countryCode);
-        targets.push(c);
+      const found = clusters.find((c) => c.connectionName === host);
+      if (found && !seenHost.has(found.connectionName)) {
+        seenHost.add(found.connectionName);
+        targets.push(found);
+      }
+    }
+    if (targets.length < ikev2ScanCount) {
+      const preferred = ['DE', 'NL', 'TR', 'AT', 'FR', 'CH', 'RO', 'BG', 'PL', 'GB', 'IT', 'SE', 'FI'];
+      for (const c of clusters) {
+        if (targets.length >= ikev2ScanCount) break;
+        if (preferred.includes(c.countryCode) && !seenHost.has(c.connectionName)) {
+          seenHost.add(c.connectionName);
+          targets.push(c);
+        }
       }
     }
     if (targets.length === 0) {
@@ -1395,11 +1416,12 @@ export default function SurfsharkModal({
           });
         }
         const sorted = [...collected].sort((a, b) => {
-          if (a.connected !== b.connected) return a.connected ? -1 : 1;
-          const pa = a.estPhonePingMs || a.latencyMs || 9999;
-          const pb = b.estPhonePingMs || b.latencyMs || 9999;
-          if (pa !== pb) return pa - pb;
-          return (b.downloadMbps || 0) - (a.downloadMbps || 0);
+          const aScoreTier = a.connected && a.packet64kOk ? 2 : a.connected ? 1 : 0;
+          const bScoreTier = b.connected && b.packet64kOk ? 2 : b.connected ? 1 : 0;
+          if (aScoreTier !== bScoreTier) return bScoreTier - aScoreTier;
+          const aPerf = (a.downloadMbps || 0) * 4 - (a.latencyMs || 0) * 0.5 - (a.jitterMs || 0) * 0.5;
+          const bPerf = (b.downloadMbps || 0) * 4 - (b.latencyMs || 0) * 0.5 - (b.jitterMs || 0) * 0.5;
+          return bPerf - aPerf;
         });
         setIkev2ScanResults(sorted);
       }
