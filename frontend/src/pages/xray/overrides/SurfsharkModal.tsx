@@ -1176,7 +1176,7 @@ export default function SurfsharkModal({
         );
         if (resetCa) setIkev2CustomCA('');
         setIkev2Pass('');
-        await loadData();
+        await loadAccount();
       } else {
         messageApi.error(res?.msg || 'Failed to save IKEv2 settings');
       }
@@ -1210,11 +1210,11 @@ export default function SurfsharkModal({
             ? `اوت‌باند ${t.outboundTag} (${t.interfaceName}) ساخته شد${t.exitIp ? ` • IP: ${t.exitIp}` : ''}`
             : `Created ${t.outboundTag} (${t.interfaceName})`,
         );
-        await loadData();
+        await loadAccount();
         onRefreshXrayData?.();
       } else {
         messageApi.error(res?.msg || 'Failed to create IKEv2 outbound');
-        await loadData();
+        await loadAccount();
       }
     } finally {
       setIkev2Adding(false);
@@ -1231,7 +1231,7 @@ export default function SurfsharkModal({
       );
       if (res?.success) {
         messageApi.success(isFa ? `اوت‌باند ${outboundTag} حذف شد` : `Removed ${outboundTag}`);
-        await loadData();
+        await loadAccount();
         onRefreshXrayData?.();
       } else {
         messageApi.error(res?.msg || 'Failed to delete IKEv2 outbound');
@@ -1260,7 +1260,7 @@ export default function SurfsharkModal({
         } else {
           messageApi.warning(r.message || (isFa ? 'پاسخی از تانل دریافت نشد' : 'No response from tunnel'));
         }
-        await loadData();
+        await loadAccount();
       } else {
         messageApi.error(res?.msg || 'Test failed');
       }
