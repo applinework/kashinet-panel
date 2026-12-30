@@ -663,7 +663,16 @@ func (s *AdminService) ListPendingBackupRequests() ([]*AdminView, error) {
 	out := make([]*AdminView, 0, len(users))
 	for i := range users {
 		u := &users[i]
-		out = append(out, adminToView(u, nil, 0))
+		var role *model.AdminRole
+		if u.RoleId > 0 {
+			var r model.AdminRole
+			if err := db.Where("id = ?", u.RoleId).First(&r).Error; err == nil {
+				role = &r
+			}
+		}
+		var totalUsers int64
+		_ = db.Model(&model.ClientRecord{}).Where("owner_admin_id = ?", u.Id).Count(&totalUsers).Error
+		out = append(out, adminToView(u, role, totalUsers))
 	}
 	return out, nil
 }

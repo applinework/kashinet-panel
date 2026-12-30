@@ -91,7 +91,7 @@ export default function PanelLayout() {
   const [backupStatus, setBackupStatus] = useState<'approved' | 'pending' | 'rejected' | ''>('');
   const [backupRequesting, setBackupRequesting] = useState(false);
   const [pendingBackupRequests, setPendingBackupRequests] = useState<
-    { id: number; username: string; backupRequestedAt?: number }[]
+    { id: number; username: string; roleName?: string; totalUsers?: number; backupRequestedAt?: number }[]
   >([]);
   const [backupRequestsModalOpen, setBackupRequestsModalOpen] = useState(false);
   const [backupActionLoadingId, setBackupActionLoadingId] = useState<number | null>(null);
@@ -123,7 +123,7 @@ export default function PanelLayout() {
         if (!res?.success || !res.obj) return;
         if (res.obj.canDownloadBackup || res.obj.can_download_backup) {
           setBackupStatus('approved');
-          message.success('Your backup request was approved! You can download it now.');
+          message.success('درخواست بکاپ شما تایید شد! اکنون می‌توانید دانلود کنید.');
         } else {
           const st = res.obj.backupRequestStatus || res.obj.backup_request_status || '';
           if (st === 'rejected') setBackupStatus('rejected');
@@ -141,7 +141,7 @@ export default function PanelLayout() {
     (async () => {
       try {
         const res = await HttpUtil.get<
-          { id: number; username: string; backupRequestedAt?: number }[]
+          { id: number; username: string; roleName?: string; totalUsers?: number; backupRequestedAt?: number }[]
         >('/panel/api/admins/backupRequests', undefined, { silent: true });
         if (active && res?.success && Array.isArray(res.obj) && res.obj.length > 0) {
           setPendingBackupRequests(res.obj);
@@ -162,7 +162,7 @@ export default function PanelLayout() {
       return;
     }
     if (backupStatus === 'pending') {
-      message.info('Your backup request is pending admin approval.');
+      message.info('درخواست بکاپ شما در انتظار تایید ادمین است.');
       return;
     }
     setBackupRequesting(true);
@@ -178,7 +178,7 @@ export default function PanelLayout() {
         if (nextStatus === 'approved') {
           window.location.href = `${window.X_UI_BASE_PATH || ''}panel/api/admins/backup`;
         } else {
-          message.success('Backup request sent to admin for approval.');
+          message.success('درخواست بکاپ برای ادمین ارسال شد و در انتظار تایید است.');
         }
       } else {
         message.error(res?.msg || 'Failed to send backup request');
@@ -204,9 +204,9 @@ export default function PanelLayout() {
             return next;
           });
           if (enabled) {
-            message.success(`Backup download approved for "${reqAdmin.username}".`);
+            message.success(`دانلود بکاپ برای «${reqAdmin.username}» تایید شد.`);
           } else {
-            message.info(`Backup request rejected for "${reqAdmin.username}".`);
+            message.info(`درخواست بکاپ «${reqAdmin.username}» رد شد.`);
           }
         } else {
           message.error(res?.msg || 'Failed to update backup permission');
@@ -327,40 +327,71 @@ export default function PanelLayout() {
         {wiping && <div className="orb-theme-wipe" aria-hidden="true" />}
         <Modal
           open={backupRequestsModalOpen}
-          title="Reseller DB Backup Requests"
+          title="درخواست‌های بکاپ نمایندگان"
           onCancel={() => setBackupRequestsModalOpen(false)}
           footer={null}
+          width={520}
           destroyOnHidden
         >
-          <Typography.Paragraph type="secondary" style={{ marginTop: 0 }}>
-            The following resellers requested an isolated database backup of their clients. Approve to enable download for them, or reject the request.
+          <Typography.Paragraph type="secondary" style={{ marginTop: 0, marginBottom: 14 }}>
+            نمایندگان زیر درخواست دانلود بکاپ دیتابیس اختصاصی کاربران خود را ثبت کرده‌اند. با تایید شما، تیک مجوز برای آن‌ها فعال شده و می‌توانند فایل را دانلود کنند.
           </Typography.Paragraph>
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
             {pendingBackupRequests.map((req) => (
               <div
                 key={req.id}
                 style={{
                   display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
+                  flexDirection: 'column',
                   gap: 12,
-                  padding: '10px 12px',
-                  borderRadius: 8,
-                  border: '1px solid rgba(128,128,128,0.2)',
+                  padding: '14px 16px',
+                  borderRadius: 12,
+                  background: 'rgba(128,128,128,0.06)',
+                  border: '1px solid rgba(128,128,128,0.22)',
                 }}
               >
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
-                  <Space size={6}>
-                    <Typography.Text strong>{req.username}</Typography.Text>
-                    <Tag color="gold" style={{ margin: 0 }}>#{req.id}</Tag>
-                  </Space>
-                  {req.backupRequestedAt ? (
-                    <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-                      {new Date(req.backupRequestedAt).toLocaleString()}
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                  <Space size={6} wrap>
+                    <Typography.Text strong style={{ fontSize: 15 }}>
+                      {req.username}
                     </Typography.Text>
-                  ) : null}
+                    <Tag color="gold" style={{ margin: 0 }}>#{req.id}</Tag>
+                    {req.roleName ? (
+                      <Tag color="purple" style={{ margin: 0 }}>{req.roleName}</Tag>
+                    ) : null}
+                  </Space>
+                  <Tag color="orange" style={{ margin: 0 }}>Pending</Tag>
                 </div>
-                <Space size={8}>
+
+                <div
+                  style={{
+                    display: 'grid',
+                    gridTemplateColumns: 'repeat(2, minmax(0, 1fr))',
+                    gap: '8px 12px',
+                    padding: '10px 12px',
+                    borderRadius: 8,
+                    background: 'rgba(128,128,128,0.06)',
+                    border: '1px solid rgba(128,128,128,0.14)',
+                    fontSize: 12,
+                  }}
+                >
+                  <div>
+                    <Typography.Text type="secondary">نام کاربری:</Typography.Text>{' '}
+                    <Typography.Text strong>{req.username}</Typography.Text>
+                  </div>
+                  <div>
+                    <Typography.Text type="secondary">تعداد کاربران:</Typography.Text>{' '}
+                    <Typography.Text strong>{req.totalUsers ?? 0}</Typography.Text>
+                  </div>
+                  <div style={{ gridColumn: '1 / -1' }}>
+                    <Typography.Text type="secondary">زمان درخواست:</Typography.Text>{' '}
+                    <Typography.Text strong dir="ltr">
+                      {req.backupRequestedAt ? new Date(req.backupRequestedAt).toLocaleString() : '—'}
+                    </Typography.Text>
+                  </div>
+                </div>
+
+                <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
                   <Button
                     danger
                     size="small"
@@ -379,7 +410,7 @@ export default function PanelLayout() {
                   >
                     Approve
                   </Button>
-                </Space>
+                </div>
               </div>
             ))}
           </div>
