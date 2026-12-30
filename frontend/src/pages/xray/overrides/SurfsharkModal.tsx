@@ -1415,6 +1415,7 @@ export default function SurfsharkModal({
             message: res?.msg || 'probe failed',
           });
         }
+        if (ikev2ScanStopRef.current) break;
         const sorted = [...collected].sort((a, b) => {
           const aScoreTier = a.connected && a.packet64kOk ? 2 : a.connected ? 1 : 0;
           const bScoreTier = b.connected && b.packet64kOk ? 2 : b.connected ? 1 : 0;
@@ -3124,6 +3125,8 @@ export default function SurfsharkModal({
                       danger
                       onClick={() => {
                         ikev2ScanStopRef.current = true;
+                        setIkev2ScanProgress('');
+                        setIkev2ScanRunning(false);
                       }}
                     >
                       {isFa ? `توقف (${ikev2ScanProgress})` : `Stop (${ikev2ScanProgress})`}

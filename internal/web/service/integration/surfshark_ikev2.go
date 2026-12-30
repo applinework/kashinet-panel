@@ -68,9 +68,10 @@ LqP/9PGZTSJiwmtRHJ/N5qYWIh9ju83APvLm/AGBTR2pXmj9G3KdVOkpIC7L35dI
 -----END CERTIFICATE-----`
 
 var (
-	surfsharkIKEv2Mu    sync.Mutex
-	surfsharkIKEv2VIPRe = regexp.MustCompile(`10\.\d{1,3}\.\d{1,3}\.\d{1,3}`)
-	surfsharkIKEv2IDRe  = regexp.MustCompile(`[^a-z0-9-]+`)
+	surfsharkIKEv2Mu           sync.Mutex
+	surfsharkIKEv2VIPRe        = regexp.MustCompile(`10\.\d{1,3}\.\d{1,3}\.\d{1,3}`)
+	surfsharkIKEv2InstallVIPRe = regexp.MustCompile(`installing new virtual IP (10\.\d{1,3}\.\d{1,3}\.\d{1,3})`)
+	surfsharkIKEv2IDRe         = regexp.MustCompile(`[^a-z0-9-]+`)
 )
 
 // SurfsharkIKEv2Tunnel represents one isolated strongSwan + xfrmN tunnel bound to an Xray freedom outbound.
@@ -369,8 +370,14 @@ func bringUpIKEv2Linux(t *SurfsharkIKEv2Tunnel, cfg SurfsharkIKEv2Config) error 
 		return fmt.Errorf("ikev2 initiate failed: %w (%s)", err, strings.TrimSpace(string(initOut)))
 	}
 
-	sasOut, _ := exec.Command("swanctl", "--list-sas", "--ike", "kashinet-"+t.ID).Output()
-	vip := surfsharkIKEv2VIPRe.FindString(string(sasOut))
+	vip := ""
+	if m := surfsharkIKEv2InstallVIPRe.FindStringSubmatch(string(initOut)); len(m) == 2 {
+		vip = m[1]
+	}
+	if vip == "" {
+		sasOut, _ := exec.Command("swanctl", "--list-sas", "--ike", "kashinet-"+t.ID).Output()
+		vip = surfsharkIKEv2VIPRe.FindString(string(sasOut))
+	}
 	if vip == "" {
 		vip = surfsharkIKEv2VIPRe.FindString(string(initOut))
 	}
@@ -381,17 +388,23 @@ func bringUpIKEv2Linux(t *SurfsharkIKEv2Tunnel, cfg SurfsharkIKEv2Config) error 
 
 	// Ensure VIP lives solely on xfrmN and routes via dedicated policy table.
 	_ = exec.Command("ip", "addr", "del", vip+"/32", "dev", wanDev).Run()
+	_ = exec.Command("ip", "addr", "del", vip+"/32", "dev", "lo").Run()
 	_ = exec.Command("ip", "route", "flush", "table", "220").Run()
+	for i := 0; i < 5; i++ {
+		if err := exec.Command("ip", "rule", "del", "table", strconv.Itoa(t.TableID)).Run(); err != nil {
+			break
+		}
+	}
 	_ = exec.Command("ip", "addr", "replace", vip+"/32", "dev", t.InterfaceName).Run()
 	_ = exec.Command("ip", "route", "replace", "default", "dev", t.InterfaceName, "table", strconv.Itoa(t.TableID)).Run()
-	_ = exec.Command("ip", "rule", "del", "from", vip, "table", strconv.Itoa(t.TableID)).Run()
 	if out, err := exec.Command("ip", "rule", "add", "from", vip, "table", strconv.Itoa(t.TableID), "priority", strconv.Itoa(t.RulePriority)).CombinedOutput(); err != nil {
 		return fmt.Errorf("failed to add policy rule: %w (%s)", err, strings.TrimSpace(string(out)))
 	}
 	_ = exec.Command("ip", "rule", "del", "oif", t.InterfaceName, "table", strconv.Itoa(t.TableID)).Run()
 	_ = exec.Command("ip", "rule", "add", "oif", t.InterfaceName, "table", strconv.Itoa(t.TableID), "priority", strconv.Itoa(t.RulePriority+1)).Run()
+	time.Sleep(500 * time.Millisecond)
 
-	if ipOut, err := exec.Command("curl", "--interface", t.InterfaceName, "-s", "--max-time", "8", "https://api.ipify.org").Output(); err == nil {
+	if ipOut, err := exec.Command("curl", "-4", "--interface", t.InterfaceName, "-s", "--max-time", "8", "https://api.ipify.org").Output(); err == nil {
 		t.ExitIP = strings.TrimSpace(string(ipOut))
 	}
 	t.Status = "connected"
@@ -404,13 +417,12 @@ func tearDownIKEv2Linux(t SurfsharkIKEv2Tunnel) {
 		return
 	}
 	_ = exec.Command("swanctl", "--terminate", "--ike", "kashinet-"+t.ID).Run()
-	if t.VirtualIP != "" && t.TableID > 0 {
-		_ = exec.Command("ip", "rule", "del", "from", t.VirtualIP, "table", strconv.Itoa(t.TableID)).Run()
-	}
-	if t.InterfaceName != "" && t.TableID > 0 {
-		_ = exec.Command("ip", "rule", "del", "oif", t.InterfaceName, "table", strconv.Itoa(t.TableID)).Run()
-	}
 	if t.TableID > 0 {
+		for i := 0; i < 5; i++ {
+			if err := exec.Command("ip", "rule", "del", "table", strconv.Itoa(t.TableID)).Run(); err != nil {
+				break
+			}
+		}
 		_ = exec.Command("ip", "route", "flush", "table", strconv.Itoa(t.TableID)).Run()
 	}
 	if t.InterfaceName != "" {
@@ -763,7 +775,7 @@ func (s *SurfsharkService) TestIKEv2Tunnel(outboundTag string, iranRelayAddr str
 		res.Message = "Live tunnel test is only available on Linux servers"
 		return res, nil
 	}
-	ipOut, err := exec.Command("curl", "--interface", target.InterfaceName, "-s", "--max-time", "8", "https://api.ipify.org").Output()
+	ipOut, err := exec.Command("curl", "-4", "--interface", target.InterfaceName, "-s", "--max-time", "8", "https://api.ipify.org").Output()
 	if err == nil && strings.TrimSpace(string(ipOut)) != "" {
 		res.Connected = true
 		res.ExitIP = strings.TrimSpace(string(ipOut))
@@ -780,7 +792,7 @@ func (s *SurfsharkService) TestIKEv2Tunnel(outboundTag string, iranRelayAddr str
 		// 1. Real 4-packet HTTP 204 RTT & jitter over xfrmN
 		var rtts []int64
 		for i := 0; i < 4; i++ {
-			tOut, tErr := exec.Command("curl", "--interface", target.InterfaceName, "-o", "/dev/null", "-s", "-w", "%{time_total}", "--max-time", "6", "https://www.google.com/generate_204").Output()
+			tOut, tErr := exec.Command("curl", "-4", "--interface", target.InterfaceName, "-o", "/dev/null", "-s", "-w", "%{time_total}", "--max-time", "6", "https://www.google.com/generate_204").Output()
 			if tErr == nil {
 				if sec, pErr := strconv.ParseFloat(strings.TrimSpace(string(tOut)), 64); pErr == nil && sec > 0 {
 					rtts = append(rtts, int64(sec*1000+0.5))
@@ -804,7 +816,7 @@ func (s *SurfsharkService) TestIKEv2Tunnel(outboundTag string, iranRelayAddr str
 		}
 
 		// 2. Real 64KB packet test (checks fragmentation / MTU health)
-		pktOut, pktErr := exec.Command("curl", "--interface", target.InterfaceName, "-o", "/dev/null", "-s", "-w", "%{size_download}", "--max-time", "8", "https://speed.cloudflare.com/__down?bytes=65536").Output()
+		pktOut, pktErr := exec.Command("curl", "-4", "--interface", target.InterfaceName, "-o", "/dev/null", "-s", "-w", "%{size_download}", "--max-time", "8", "https://speed.cloudflare.com/__down?bytes=65536").Output()
 		if pktErr == nil {
 			if sz, pErr := strconv.ParseFloat(strings.TrimSpace(string(pktOut)), 64); pErr == nil && sz >= 65536 {
 				res.Packet64kOK = true
@@ -812,7 +824,7 @@ func (s *SurfsharkService) TestIKEv2Tunnel(outboundTag string, iranRelayAddr str
 		}
 
 		// 3. Real 2MB download speed test
-		if spOut, spErr := exec.Command("curl", "--interface", target.InterfaceName, "-o", "/dev/null", "-s", "-w", "%{speed_download}", "--max-time", "12", "https://speed.cloudflare.com/__down?bytes=2097152").Output(); spErr == nil {
+		if spOut, spErr := exec.Command("curl", "-4", "--interface", target.InterfaceName, "-o", "/dev/null", "-s", "-w", "%{speed_download}", "--max-time", "12", "https://speed.cloudflare.com/__down?bytes=2097152").Output(); spErr == nil {
 			if bps, pErr := strconv.ParseFloat(strings.TrimSpace(string(spOut)), 64); pErr == nil && bps > 0 {
 				res.DownloadMbps = float64(int((bps*8/1_000_000)*100)) / 100
 			}
@@ -889,7 +901,7 @@ func (s *SurfsharkService) ProbeIKEv2Location(req SurfsharkIKEv2ProbeRequest) (*
 
 	var rtts []int64
 	for i := 0; i < 4; i++ {
-		tOut, tErr := exec.Command("curl", "--interface", probe.InterfaceName, "-o", "/dev/null", "-s", "-w", "%{time_total}", "--max-time", "6", "https://www.google.com/generate_204").Output()
+		tOut, tErr := exec.Command("curl", "-4", "--interface", probe.InterfaceName, "-o", "/dev/null", "-s", "-w", "%{time_total}", "--max-time", "6", "https://www.google.com/generate_204").Output()
 		if tErr == nil {
 			if sec, pErr := strconv.ParseFloat(strings.TrimSpace(string(tOut)), 64); pErr == nil && sec > 0 {
 				rtts = append(rtts, int64(sec*1000+0.5))
@@ -912,14 +924,14 @@ func (s *SurfsharkService) ProbeIKEv2Location(req SurfsharkIKEv2ProbeRequest) (*
 		res.JitterMs = maxV - minV
 	}
 
-	pktOut, pktErr := exec.Command("curl", "--interface", probe.InterfaceName, "-o", "/dev/null", "-s", "-w", "%{size_download}", "--max-time", "8", "https://speed.cloudflare.com/__down?bytes=65536").Output()
+	pktOut, pktErr := exec.Command("curl", "-4", "--interface", probe.InterfaceName, "-o", "/dev/null", "-s", "-w", "%{size_download}", "--max-time", "8", "https://speed.cloudflare.com/__down?bytes=65536").Output()
 	if pktErr == nil {
 		if sz, pErr := strconv.ParseFloat(strings.TrimSpace(string(pktOut)), 64); pErr == nil && sz >= 65536 {
 			res.Packet64kOK = true
 		}
 	}
 
-	if spOut, spErr := exec.Command("curl", "--interface", probe.InterfaceName, "-o", "/dev/null", "-s", "-w", "%{speed_download}", "--max-time", "12", "https://speed.cloudflare.com/__down?bytes=2097152").Output(); spErr == nil {
+	if spOut, spErr := exec.Command("curl", "-4", "--interface", probe.InterfaceName, "-o", "/dev/null", "-s", "-w", "%{speed_download}", "--max-time", "12", "https://speed.cloudflare.com/__down?bytes=2097152").Output(); spErr == nil {
 		if bps, pErr := strconv.ParseFloat(strings.TrimSpace(string(spOut)), 64); pErr == nil && bps > 0 {
 			res.DownloadMbps = float64(int((bps*8/1_000_000)*100)) / 100
 		}
