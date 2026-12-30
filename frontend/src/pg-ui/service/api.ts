@@ -372,16 +372,6 @@ export function useCreateAdmin() {
   });
 }
 
-export function useSetAdminBackupPermission() {
-  const qc = useQueryClient();
-  return useMutation({
-    mutationFn: async ({ adminId, enabled }: { adminId: number; enabled: boolean }) => {
-      return apiPost(`/panel/api/admins/backupPermission/${adminId}`, { enabled });
-    },
-    onSuccess: () => qc.invalidateQueries({ queryKey: ['pg-ui', 'admins'] }),
-  });
-}
-
 export function useModifyAdminById() {
   const qc = useQueryClient();
   return useMutation({
@@ -428,16 +418,6 @@ export function useModifyAdminById() {
   });
 }
 
-export function useSetAdminBackupPermission() {
-  const qc = useQueryClient();
-  return useMutation({
-    mutationFn: async ({ adminId, enabled }: { adminId: number; enabled: boolean }) => {
-      return apiPost(`/panel/api/admins/backupPermission/${adminId}`, { enabled });
-    },
-    onSuccess: () => qc.invalidateQueries({ queryKey: ['pg-ui', 'admins'] }),
-  });
-}
-
 export function useRemoveAdminById() {
   const qc = useQueryClient();
   return useMutation({
@@ -446,16 +426,6 @@ export function useRemoveAdminById() {
         const adminId = toNumber(input.adminId ?? input.id ?? arg);
       await apiPost(`/panel/api/admins/del/${adminId}`);
       return { id: adminId };
-    },
-    onSuccess: () => qc.invalidateQueries({ queryKey: ['pg-ui', 'admins'] }),
-  });
-}
-
-export function useSetAdminBackupPermission() {
-  const qc = useQueryClient();
-  return useMutation({
-    mutationFn: async ({ adminId, enabled }: { adminId: number; enabled: boolean }) => {
-      return apiPost(`/panel/api/admins/backupPermission/${adminId}`, { enabled });
     },
     onSuccess: () => qc.invalidateQueries({ queryKey: ['pg-ui', 'admins'] }),
   });
