@@ -6,6 +6,7 @@ import android.app.DownloadManager
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.graphics.Color
 import android.net.Uri
 import android.net.http.SslError
 import android.os.Bundle
@@ -23,21 +24,30 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.Button
 import android.widget.LinearLayout
+import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.view.GravityCompat
+import androidx.drawerlayout.widget.DrawerLayout
 import androidx.swiperefreshlayout.widget.SwipeRefreshLayout
 
 class MainActivity : AppCompatActivity() {
 
+    private lateinit var drawerLayout: DrawerLayout
     private lateinit var webView: WebView
     private lateinit var swipeRefresh: SwipeRefreshLayout
     private lateinit var topBar: LinearLayout
-    private lateinit var bottomNav: LinearLayout
+    private lateinit var topDivider: View
+    private lateinit var tvBrand: TextView
+    private lateinit var tvServerHost: TextView
 
     private var filePathCallback: ValueCallback<Array<Uri>>? = null
     private var savedBaseUrl: String = ""
+    private var navItems: List<Pair<TextView, NavEntry>> = emptyList()
+
+    private data class NavEntry(val label: String, val subPath: String)
 
     private val fileChooserLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult(),
@@ -62,20 +72,26 @@ class MainActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
 
+        drawerLayout = findViewById(R.id.drawerLayout)
         webView = findViewById(R.id.webView)
         swipeRefresh = findViewById(R.id.swipeRefresh)
         topBar = findViewById(R.id.topBar)
-        bottomNav = findViewById(R.id.bottomNav)
+        topDivider = findViewById(R.id.topDivider)
+        tvBrand = findViewById(R.id.tvBrand)
+        tvServerHost = findViewById(R.id.tvServerHost)
 
         val prefs = getSharedPreferences("kashinet_prefs", Context.MODE_PRIVATE)
-        savedBaseUrl = prefs.getString("panel_url", "") ?: ""
+        savedBaseUrl = normalizeBaseUrl(prefs.getString("panel_url", "") ?: "")
+        updateServerHostLabel()
 
         configureWebView()
-        bindButtons()
+        bindDrawer()
 
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
-                if (webView.canGoBack() && webView.url?.startsWith("file://") == false) {
+                if (drawerLayout.isDrawerOpen(GravityCompat.START)) {
+                    drawerLayout.closeDrawer(GravityCompat.START)
+                } else if (webView.canGoBack() && webView.url?.startsWith("file://") == false) {
                     webView.goBack()
                 } else {
                     finish()
@@ -107,9 +123,10 @@ class MainActivity : AppCompatActivity() {
         settings.databaseEnabled = true
         settings.allowFileAccess = true
         settings.useWideViewPort = true
-        settings.loadWithOverviewMode = true
+        settings.loadWithOverviewMode = false
+        settings.textZoom = 100
         settings.mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
-        settings.userAgentString = settings.userAgentString + " KashiNetAndroid/1.0"
+        settings.userAgentString = settings.userAgentString + " KashiNetAndroid/1.1"
 
         CookieManager.getInstance().setAcceptCookie(true)
         CookieManager.getInstance().setAcceptThirdPartyCookies(webView, true)
@@ -134,7 +151,14 @@ class MainActivity : AppCompatActivity() {
                 swipeRefresh.isRefreshing = false
                 val isLocal = url?.startsWith("file://") == true
                 topBar.visibility = if (isLocal) View.GONE else View.VISIBLE
-                bottomNav.visibility = if (isLocal) View.GONE else View.VISIBLE
+                topDivider.visibility = if (isLocal) View.GONE else View.VISIBLE
+                drawerLayout.setDrawerLockMode(
+                    if (isLocal) DrawerLayout.LOCK_MODE_LOCKED_CLOSED else DrawerLayout.LOCK_MODE_UNLOCKED,
+                )
+                if (!isLocal && view != null) {
+                    injectMobileFitCss(view)
+                    highlightActiveNav(url ?: "")
+                }
             }
 
             @SuppressLint("WebViewClientOnReceivedSslError")
@@ -187,45 +211,135 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun bindButtons() {
+    private fun bindDrawer() {
+        findViewById<Button>(R.id.btnMenu).setOnClickListener {
+            drawerLayout.openDrawer(GravityCompat.START)
+        }
         findViewById<Button>(R.id.btnReload).setOnClickListener { webView.reload() }
-        findViewById<Button>(R.id.btnSwitch).setOnClickListener { openSplash("setup") }
 
-        findViewById<Button>(R.id.navHome).setOnClickListener { navigatePanel("") }
-        findViewById<Button>(R.id.navClients).setOnClickListener { navigatePanel("panel/clients") }
-        findViewById<Button>(R.id.navInbounds).setOnClickListener { navigatePanel("panel/inbounds") }
-        findViewById<Button>(R.id.navAdmins).setOnClickListener { navigatePanel("panel/admins") }
-        findViewById<Button>(R.id.navSettings).setOnClickListener { navigatePanel("panel/settings") }
+        navItems = listOf(
+            findViewById<TextView>(R.id.navDashboard) to NavEntry("Dashboard", "panel/"),
+            findViewById<TextView>(R.id.navClients) to NavEntry("Clients", "panel/clients"),
+            findViewById<TextView>(R.id.navInbounds) to NavEntry("Inbounds", "panel/inbounds"),
+            findViewById<TextView>(R.id.navGroups) to NavEntry("Groups", "panel/groups"),
+            findViewById<TextView>(R.id.navAdmins) to NavEntry("Admins", "panel/admins"),
+            findViewById<TextView>(R.id.navRoles) to NavEntry("Admin Roles", "panel/admin-roles"),
+            findViewById<TextView>(R.id.navNodes) to NavEntry("Nodes", "panel/nodes"),
+            findViewById<TextView>(R.id.navHosts) to NavEntry("Hosts", "panel/hosts"),
+            findViewById<TextView>(R.id.navOutbounds) to NavEntry("Outbounds", "panel/outbound"),
+            findViewById<TextView>(R.id.navRouting) to NavEntry("Routing", "panel/routing"),
+            findViewById<TextView>(R.id.navXray) to NavEntry("Xray Configs", "panel/xray"),
+            findViewById<TextView>(R.id.navSettings) to NavEntry("Settings", "panel/settings"),
+        )
+
+        for ((view, entry) in navItems) {
+            view.setOnClickListener {
+                drawerLayout.closeDrawer(GravityCompat.START)
+                navigatePanel(entry.subPath, entry.label)
+            }
+        }
+
+        findViewById<TextView>(R.id.navSwitchServer).setOnClickListener {
+            drawerLayout.closeDrawer(GravityCompat.START)
+            openSplash("setup")
+        }
     }
 
-    private fun navigatePanel(subPath: String) {
+    private fun highlightActiveNav(currentUrl: String) {
+        val path = Uri.parse(currentUrl).path ?: ""
+        var matchedLabel = "KashiNet"
+        for ((view, entry) in navItems) {
+            val targetSuffix = "/" + entry.subPath.trimEnd('/')
+            val isActive = if (entry.subPath == "panel/") {
+                path.endsWith("/panel") || path.endsWith("/panel/") || path == "/"
+            } else {
+                path.endsWith(targetSuffix) || path.contains("$targetSuffix/")
+            }
+            if (isActive) {
+                view.setBackgroundResource(R.drawable.bg_nav_item_active)
+                view.setTextColor(Color.WHITE)
+                matchedLabel = "KashiNet • ${entry.label}"
+            } else {
+                view.background = null
+                view.setTextColor(0xFFE2E8F0.toInt())
+            }
+        }
+        tvBrand.text = matchedLabel
+    }
+
+    private fun injectMobileFitCss(view: WebView) {
+        val js = """
+            (function() {
+              var vp = document.querySelector('meta[name="viewport"]');
+              if (!vp) {
+                vp = document.createElement('meta');
+                vp.name = 'viewport';
+                document.head.appendChild(vp);
+              }
+              vp.content = 'width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no';
+              var id = 'kashinet-android-fit';
+              var st = document.getElementById(id);
+              if (!st) {
+                st = document.createElement('style');
+                st.id = id;
+                document.head.appendChild(st);
+              }
+              st.textContent = [
+                'html, body { max-width: 100vw !important; overflow-x: hidden !important; -webkit-text-size-adjust: 100% !important; }',
+                '.aura-sidebar, .aura-mobile-bar, .aura-bottom-dock, .ant-layout-sider { display: none !important; }',
+                '.orb-main-col, .orb-outlet-wrap, .ant-layout-content { width: 100% !important; max-width: 100vw !important; margin: 0 !important; padding-bottom: 18px !important; }',
+                '.orb-topbar { margin: 8px 8px 4px 8px !important; padding: 0 12px !important; height: 48px !important; }',
+                '.ant-table-wrapper, .overflow-x-auto { max-width: 100% !important; overflow-x: auto !important; -webkit-overflow-scrolling: touch !important; }',
+                '.ant-modal { max-width: calc(100vw - 16px) !important; margin: 8px auto !important; }'
+              ].join('\n');
+            })();
+        """.trimIndent()
+        view.evaluateJavascript(js, null)
+    }
+
+    private fun navigatePanel(subPath: String, label: String) {
         if (savedBaseUrl.isBlank()) {
             openSplash("setup")
             return
         }
+        tvBrand.text = "KashiNet • $label"
         val base = if (savedBaseUrl.endsWith("/")) savedBaseUrl else "$savedBaseUrl/"
         webView.loadUrl(base + subPath)
     }
 
     private fun openSplash(mode: String) {
         topBar.visibility = View.GONE
-        bottomNav.visibility = View.GONE
+        topDivider.visibility = View.GONE
+        drawerLayout.setDrawerLockMode(DrawerLayout.LOCK_MODE_LOCKED_CLOSED)
         webView.loadUrl("file:///android_asset/splash.html?mode=$mode")
     }
 
-    private fun normalizeUrl(raw: String): String {
-        val trimmed = raw.trim()
-        val withScheme = if (trimmed.startsWith("http://") || trimmed.startsWith("https://")) {
-            trimmed
-        } else {
-            "https://$trimmed"
+    private fun normalizeBaseUrl(raw: String): String {
+        var trimmed = raw.trim()
+        if (trimmed.isEmpty()) return ""
+        if (!trimmed.startsWith("http://") && !trimmed.startsWith("https://")) {
+            trimmed = "https://$trimmed"
         }
-        return if (withScheme.endsWith("/")) withScheme else "$withScheme/"
+        // Strip trailing /panel/... so drawer routes never double /panel/panel/.
+        val panelIdx = trimmed.indexOf("/panel")
+        if (panelIdx > 8) {
+            trimmed = trimmed.substring(0, panelIdx)
+        }
+        return trimmed.trimEnd('/') + "/"
+    }
+
+    private fun updateServerHostLabel() {
+        tvServerHost.text = if (savedBaseUrl.isBlank()) {
+            "Not connected"
+        } else {
+            Uri.parse(savedBaseUrl).host ?: savedBaseUrl
+        }
     }
 
     private fun saveAndOpenUrl(raw: String) {
-        val normalized = normalizeUrl(raw)
+        val normalized = normalizeBaseUrl(raw)
         savedBaseUrl = normalized
+        updateServerHostLabel()
         getSharedPreferences("kashinet_prefs", Context.MODE_PRIVATE)
             .edit()
             .putString("panel_url", normalized)
