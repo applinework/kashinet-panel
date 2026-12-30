@@ -1,131 +1,240 @@
 <?xml version="1.0" encoding="utf-8"?>
-<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
-    android:id="@+id/rootLayout"
+<androidx.drawerlayout.widget.DrawerLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/drawerLayout"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:orientation="vertical"
     android:background="#09070C">
 
     <LinearLayout
-        android:id="@+id/topBar"
+        android:id="@+id/rootLayout"
         android:layout_width="match_parent"
-        android:layout_height="48dp"
-        android:orientation="horizontal"
-        android:gravity="center_vertical"
-        android:paddingHorizontal="14dp"
-        android:background="#0E0A12"
-        android:visibility="gone">
+        android:layout_height="match_parent"
+        android:orientation="vertical"
+        android:background="#09070C">
 
-        <TextView
-            android:id="@+id/tvBrand"
-            android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_weight="1"
-            android:text="KashiNet"
-            android:textColor="#FFFFFF"
-            android:textSize="16sp"
-            android:textStyle="bold"
-            android:letterSpacing="0.12" />
-
-        <Button
-            android:id="@+id/btnReload"
-            style="?android:attr/borderlessButtonStyle"
-            android:layout_width="wrap_content"
-            android:layout_height="36dp"
-            android:minWidth="0dp"
-            android:paddingHorizontal="10dp"
-            android:text="↻"
-            android:textColor="#FF4D73"
-            android:textSize="16sp" />
-
-        <Button
-            android:id="@+id/btnSwitch"
-            style="?android:attr/borderlessButtonStyle"
-            android:layout_width="wrap_content"
-            android:layout_height="36dp"
-            android:minWidth="0dp"
-            android:paddingHorizontal="10dp"
-            android:text="Server"
-            android:textColor="#E2E8F0"
-            android:textSize="12sp"
-            android:textAllCaps="false" />
-    </LinearLayout>
-
-    <androidx.swiperefreshlayout.widget.SwipeRefreshLayout
-        android:id="@+id/swipeRefresh"
-        android:layout_width="match_parent"
-        android:layout_height="0dp"
-        android:layout_weight="1">
-
-        <WebView
-            android:id="@+id/webView"
+        <LinearLayout
+            android:id="@+id/topBar"
             android:layout_width="match_parent"
-            android:layout_height="match_parent"
-            android:background="#09070C" />
-    </androidx.swiperefreshlayout.widget.SwipeRefreshLayout>
+            android:layout_height="50dp"
+            android:orientation="horizontal"
+            android:gravity="center_vertical"
+            android:paddingHorizontal="10dp"
+            android:background="#0E0A12"
+            android:visibility="gone">
+
+            <Button
+                android:id="@+id/btnMenu"
+                style="?android:attr/borderlessButtonStyle"
+                android:layout_width="40dp"
+                android:layout_height="40dp"
+                android:minWidth="0dp"
+                android:padding="0dp"
+                android:text="☰"
+                android:textColor="#FF4D73"
+                android:textSize="20sp" />
+
+            <ImageView
+                android:layout_width="26dp"
+                android:layout_height="26dp"
+                android:layout_marginStart="4dp"
+                android:src="@drawable/ic_kashinet_logo"
+                android:contentDescription="KashiNet" />
+
+            <TextView
+                android:id="@+id/tvBrand"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:layout_marginStart="10dp"
+                android:text="KashiNet"
+                android:textColor="#FFFFFF"
+                android:textSize="15sp"
+                android:textStyle="bold"
+                android:letterSpacing="0.06"
+                android:singleLine="true"
+                android:ellipsize="end" />
+
+            <Button
+                android:id="@+id/btnReload"
+                style="?android:attr/borderlessButtonStyle"
+                android:layout_width="40dp"
+                android:layout_height="40dp"
+                android:minWidth="0dp"
+                android:padding="0dp"
+                android:text="↻"
+                android:textColor="#E2E8F0"
+                android:textSize="18sp" />
+        </LinearLayout>
+
+        <View
+            android:id="@+id/topDivider"
+            android:layout_width="match_parent"
+            android:layout_height="1dp"
+            android:background="#26FF2A55"
+            android:visibility="gone" />
+
+        <androidx.swiperefreshlayout.widget.SwipeRefreshLayout
+            android:id="@+id/swipeRefresh"
+            android:layout_width="match_parent"
+            android:layout_height="0dp"
+            android:layout_weight="1">
+
+            <WebView
+                android:id="@+id/webView"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:background="#09070C" />
+        </androidx.swiperefreshlayout.widget.SwipeRefreshLayout>
+    </LinearLayout>
 
     <LinearLayout
-        android:id="@+id/bottomNav"
-        android:layout_width="match_parent"
-        android:layout_height="52dp"
-        android:orientation="horizontal"
-        android:background="#0E0A12"
-        android:gravity="center"
-        android:visibility="gone">
+        android:id="@+id/drawerPanel"
+        android:layout_width="276dp"
+        android:layout_height="match_parent"
+        android:layout_gravity="start"
+        android:orientation="vertical"
+        android:background="#0D0A14">
 
-        <Button
-            android:id="@+id/navHome"
-            style="?android:attr/borderlessButtonStyle"
-            android:layout_width="0dp"
-            android:layout_height="match_parent"
-            android:layout_weight="1"
-            android:text="Home"
-            android:textColor="#CBD5E1"
-            android:textSize="11sp"
-            android:textAllCaps="false" />
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal"
+            android:gravity="center_vertical"
+            android:paddingHorizontal="18dp"
+            android:paddingVertical="22dp"
+            android:background="@drawable/bg_drawer_header">
 
-        <Button
-            android:id="@+id/navClients"
-            style="?android:attr/borderlessButtonStyle"
-            android:layout_width="0dp"
-            android:layout_height="match_parent"
-            android:layout_weight="1"
-            android:text="Clients"
-            android:textColor="#CBD5E1"
-            android:textSize="11sp"
-            android:textAllCaps="false" />
+            <ImageView
+                android:layout_width="44dp"
+                android:layout_height="44dp"
+                android:src="@drawable/ic_kashinet_logo"
+                android:contentDescription="KashiNet Logo" />
 
-        <Button
-            android:id="@+id/navInbounds"
-            style="?android:attr/borderlessButtonStyle"
-            android:layout_width="0dp"
-            android:layout_height="match_parent"
-            android:layout_weight="1"
-            android:text="Inbounds"
-            android:textColor="#CBD5E1"
-            android:textSize="11sp"
-            android:textAllCaps="false" />
+            <LinearLayout
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:layout_marginStart="12dp"
+                android:orientation="vertical">
 
-        <Button
-            android:id="@+id/navAdmins"
-            style="?android:attr/borderlessButtonStyle"
-            android:layout_width="0dp"
-            android:layout_height="match_parent"
-            android:layout_weight="1"
-            android:text="Admins"
-            android:textColor="#CBD5E1"
-            android:textSize="11sp"
-            android:textAllCaps="false" />
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="KashiNet Panel"
+                    android:textColor="#FFFFFF"
+                    android:textSize="17sp"
+                    android:textStyle="bold"
+                    android:letterSpacing="0.06" />
 
-        <Button
-            android:id="@+id/navSettings"
-            style="?android:attr/borderlessButtonStyle"
-            android:layout_width="0dp"
-            android:layout_height="match_parent"
+                <TextView
+                    android:id="@+id/tvServerHost"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="2dp"
+                    android:text="Not connected"
+                    android:textColor="#94A3B8"
+                    android:textSize="11sp"
+                    android:singleLine="true"
+                    android:ellipsize="end" />
+            </LinearLayout>
+        </LinearLayout>
+
+        <View
+            android:layout_width="match_parent"
+            android:layout_height="1dp"
+            android:background="#26FFFFFF" />
+
+        <ScrollView
+            android:layout_width="match_parent"
+            android:layout_height="0dp"
             android:layout_weight="1"
-            android:text="Settings"
-            android:textColor="#CBD5E1"
-            android:textSize="11sp"
-            android:textAllCaps="false" />
+            android:fillViewport="false">
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical"
+                android:paddingHorizontal="12dp"
+                android:paddingVertical="10dp">
+
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:paddingHorizontal="10dp"
+                    android:paddingTop="6dp"
+                    android:paddingBottom="4dp"
+                    android:text="MANAGEMENT"
+                    android:textColor="#64748B"
+                    android:textSize="10sp"
+                    android:textStyle="bold"
+                    android:letterSpacing="0.14" />
+
+                <TextView android:id="@+id/navDashboard" android:layout_width="match_parent" android:layout_height="42dp" android:gravity="center_vertical" android:paddingHorizontal="12dp" android:text="◈   Dashboard" android:textColor="#E2E8F0" android:textSize="14sp" />
+                <TextView android:id="@+id/navClients" android:layout_width="match_parent" android:layout_height="42dp" android:gravity="center_vertical" android:paddingHorizontal="12dp" android:text="◉   Clients" android:textColor="#E2E8F0" android:textSize="14sp" />
+                <TextView android:id="@+id/navInbounds" android:layout_width="match_parent" android:layout_height="42dp" android:gravity="center_vertical" android:paddingHorizontal="12dp" android:text="⇄   Inbounds" android:textColor="#E2E8F0" android:textSize="14sp" />
+                <TextView android:id="@+id/navGroups" android:layout_width="match_parent" android:layout_height="42dp" android:gravity="center_vertical" android:paddingHorizontal="12dp" android:text="▦   Groups" android:textColor="#E2E8F0" android:textSize="14sp" />
+
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:paddingHorizontal="10dp"
+                    android:paddingTop="14dp"
+                    android:paddingBottom="4dp"
+                    android:text="RESELLER &amp; TEAM"
+                    android:textColor="#64748B"
+                    android:textSize="10sp"
+                    android:textStyle="bold"
+                    android:letterSpacing="0.14" />
+
+                <TextView android:id="@+id/navAdmins" android:layout_width="match_parent" android:layout_height="42dp" android:gravity="center_vertical" android:paddingHorizontal="12dp" android:text="⛨   Admins" android:textColor="#E2E8F0" android:textSize="14sp" />
+                <TextView android:id="@+id/navRoles" android:layout_width="match_parent" android:layout_height="42dp" android:gravity="center_vertical" android:paddingHorizontal="12dp" android:text="⚷   Admin Roles" android:textColor="#E2E8F0" android:textSize="14sp" />
+
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:paddingHorizontal="10dp"
+                    android:paddingTop="14dp"
+                    android:paddingBottom="4dp"
+                    android:text="NETWORK &amp; CORE"
+                    android:textColor="#64748B"
+                    android:textSize="10sp"
+                    android:textStyle="bold"
+                    android:letterSpacing="0.14" />
+
+                <TextView android:id="@+id/navNodes" android:layout_width="match_parent" android:layout_height="42dp" android:gravity="center_vertical" android:paddingHorizontal="12dp" android:text="⬢   Nodes" android:textColor="#E2E8F0" android:textSize="14sp" />
+                <TextView android:id="@+id/navHosts" android:layout_width="match_parent" android:layout_height="42dp" android:gravity="center_vertical" android:paddingHorizontal="12dp" android:text="◎   Hosts" android:textColor="#E2E8F0" android:textSize="14sp" />
+                <TextView android:id="@+id/navOutbounds" android:layout_width="match_parent" android:layout_height="42dp" android:gravity="center_vertical" android:paddingHorizontal="12dp" android:text="↗   Outbounds" android:textColor="#E2E8F0" android:textSize="14sp" />
+                <TextView android:id="@+id/navRouting" android:layout_width="match_parent" android:layout_height="42dp" android:gravity="center_vertical" android:paddingHorizontal="12dp" android:text="⎇   Routing" android:textColor="#E2E8F0" android:textSize="14sp" />
+                <TextView android:id="@+id/navXray" android:layout_width="match_parent" android:layout_height="42dp" android:gravity="center_vertical" android:paddingHorizontal="12dp" android:text="⚡   Xray Configs" android:textColor="#E2E8F0" android:textSize="14sp" />
+
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:paddingHorizontal="10dp"
+                    android:paddingTop="14dp"
+                    android:paddingBottom="4dp"
+                    android:text="SYSTEM"
+                    android:textColor="#64748B"
+                    android:textSize="10sp"
+                    android:textStyle="bold"
+                    android:letterSpacing="0.14" />
+
+                <TextView android:id="@+id/navSettings" android:layout_width="match_parent" android:layout_height="42dp" android:gravity="center_vertical" android:paddingHorizontal="12dp" android:text="⚙   Panel Settings" android:textColor="#E2E8F0" android:textSize="14sp" />
+                <TextView android:id="@+id/navSwitchServer" android:layout_width="match_parent" android:layout_height="42dp" android:gravity="center_vertical" android:paddingHorizontal="12dp" android:text="↺   Switch Server" android:textColor="#FF4D73" android:textSize="14sp" />
+            </LinearLayout>
+        </ScrollView>
+
+        <View
+            android:layout_width="match_parent"
+            android:layout_height="1dp"
+            android:background="#1AFFFFFF" />
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="38dp"
+            android:gravity="center"
+            android:text="KashiNet Control App v1.1.0"
+            android:textColor="#475569"
+            android:textSize="11sp" />
     </LinearLayout>
-</LinearLayout>
+</androidx.drawerlayout.widget.DrawerLayout>
