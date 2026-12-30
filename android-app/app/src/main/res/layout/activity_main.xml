@@ -236,7 +236,7 @@
             android:layout_width="match_parent"
             android:layout_height="38dp"
             android:gravity="center"
-            android:text="KashiNet Control App v1.2.0"
+            android:text="KashiNet Control App v1.2.1"
             android:textColor="#475569"
             android:textSize="11sp" />
     </LinearLayout>
