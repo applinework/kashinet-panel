@@ -515,6 +515,13 @@ func (a *XraySettingController) surfshark(c *gin.Context) {
 			break
 		}
 		resp, err = a.SurfsharkService.TestIKEv2Tunnel(payload.OutboundTag, payload.IranRelayAddr)
+	case "probeIkev2Location":
+		var req integration.SurfsharkIKEv2ProbeRequest
+		if bindErr := c.ShouldBindJSON(&req); bindErr != nil {
+			err = bindErr
+			break
+		}
+		resp, err = a.SurfsharkService.ProbeIKEv2Location(req)
 	default:
 		jsonMsg(c, "unknown action", common.NewError("unknown action"))
 		return

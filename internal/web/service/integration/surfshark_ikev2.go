@@ -126,9 +126,20 @@ type SurfsharkIKEv2AddRequest struct {
 	TargetInboundIDs []int  `json:"targetInboundIds,omitempty"`
 }
 
+// SurfsharkIKEv2ProbeRequest probes a single Surfshark location on a temporary xfrm99 interface without changing Xray.
+type SurfsharkIKEv2ProbeRequest struct {
+	ConnectionName string `json:"connectionName"`
+	CountryCode    string `json:"countryCode"`
+	Location       string `json:"location"`
+	IranRelayAddr  string `json:"iranRelayAddr"`
+}
+
 // SurfsharkIKEv2TestResult reports live tunnel state, real-packet RTT/jitter/64KB MTU, optional Iran relay RTT, and throughput.
 type SurfsharkIKEv2TestResult struct {
 	OutboundTag    string  `json:"outboundTag"`
+	ConnectionName string  `json:"connectionName,omitempty"`
+	CountryCode    string  `json:"countryCode,omitempty"`
+	Location       string  `json:"location,omitempty"`
 	Connected      bool    `json:"connected"`
 	VirtualIP      string  `json:"virtualIp,omitempty"`
 	ExitIP         string  `json:"exitIp,omitempty"`
@@ -180,6 +191,9 @@ func NextAvailableIKEv2IfID(tunnels []SurfsharkIKEv2Tunnel) int {
 		}
 	}
 	for id := surfsharkIKEv2BaseIfID; id < surfsharkIKEv2BaseIfID+500; id++ {
+		if id == 99 {
+			continue // reserved for temporary sequential location probe (xfrm99)
+		}
 		if !used[id] {
 			return id
 		}
@@ -817,6 +831,109 @@ func (s *SurfsharkService) TestIKEv2Tunnel(outboundTag string, iranRelayAddr str
 	}
 	target.UpdatedAt = time.Now().Unix()
 	_ = s.saveCredentialsRaw(creds)
+	return res, nil
+}
+
+// ProbeIKEv2Location temporarily brings up xfrm99 for one Surfshark location, runs real-packet tests, and cleans up.
+// It never modifies Xray config or interrupts active tunnels.
+func (s *SurfsharkService) ProbeIKEv2Location(req SurfsharkIKEv2ProbeRequest) (*SurfsharkIKEv2TestResult, error) {
+	surfsharkIKEv2Mu.Lock()
+	defer surfsharkIKEv2Mu.Unlock()
+
+	creds, err := s.GetData()
+	if err != nil {
+		return nil, err
+	}
+	res := &SurfsharkIKEv2TestResult{
+		ConnectionName: strings.TrimSpace(req.ConnectionName),
+		CountryCode:    strings.ToUpper(strings.TrimSpace(req.CountryCode)),
+		Location:       strings.TrimSpace(req.Location),
+	}
+	if res.ConnectionName == "" {
+		return res, common.NewError("connectionName is required")
+	}
+	if strings.TrimSpace(creds.IKEv2.Username) == "" || strings.TrimSpace(creds.IKEv2.Password) == "" {
+		return res, common.NewError("please save Surfshark IKEv2 username and password first")
+	}
+	if runtime.GOOS != "linux" {
+		res.Message = "Live location probe is only available on Linux servers"
+		return res, nil
+	}
+
+	probe := SurfsharkIKEv2Tunnel{
+		ID:             "probe",
+		OutboundTag:    "ss-ikev2-probe",
+		ConnectionName: res.ConnectionName,
+		CountryCode:    res.CountryCode,
+		Location:       res.Location,
+		IfID:           99,
+		InterfaceName:  "xfrm99",
+		TableID:        199,
+		RulePriority:   299,
+	}
+	defer tearDownIKEv2Linux(probe)
+
+	if err := bringUpIKEv2Linux(&probe, creds.IKEv2); err != nil {
+		res.Connected = false
+		res.Message = err.Error()
+		return res, nil
+	}
+	res.Connected = true
+	res.VirtualIP = probe.VirtualIP
+	res.ExitIP = probe.ExitIP
+
+	var rtts []int64
+	for i := 0; i < 4; i++ {
+		tOut, tErr := exec.Command("curl", "--interface", probe.InterfaceName, "-o", "/dev/null", "-s", "-w", "%{time_total}", "--max-time", "6", "https://www.google.com/generate_204").Output()
+		if tErr == nil {
+			if sec, pErr := strconv.ParseFloat(strings.TrimSpace(string(tOut)), 64); pErr == nil && sec > 0 {
+				rtts = append(rtts, int64(sec*1000+0.5))
+			}
+		}
+	}
+	if len(rtts) > 0 {
+		var sum, minV, maxV int64
+		minV, maxV = rtts[0], rtts[0]
+		for _, v := range rtts {
+			sum += v
+			if v < minV {
+				minV = v
+			}
+			if v > maxV {
+				maxV = v
+			}
+		}
+		res.LatencyMs = sum / int64(len(rtts))
+		res.JitterMs = maxV - minV
+	}
+
+	pktOut, pktErr := exec.Command("curl", "--interface", probe.InterfaceName, "-o", "/dev/null", "-s", "-w", "%{size_download}", "--max-time", "8", "https://speed.cloudflare.com/__down?bytes=65536").Output()
+	if pktErr == nil {
+		if sz, pErr := strconv.ParseFloat(strings.TrimSpace(string(pktOut)), 64); pErr == nil && sz >= 65536 {
+			res.Packet64kOK = true
+		}
+	}
+
+	if spOut, spErr := exec.Command("curl", "--interface", probe.InterfaceName, "-o", "/dev/null", "-s", "-w", "%{speed_download}", "--max-time", "12", "https://speed.cloudflare.com/__down?bytes=2097152").Output(); spErr == nil {
+		if bps, pErr := strconv.ParseFloat(strings.TrimSpace(string(spOut)), 64); pErr == nil && bps > 0 {
+			res.DownloadMbps = float64(int((bps*8/1_000_000)*100)) / 100
+		}
+	}
+
+	iranAddr := strings.TrimSpace(req.IranRelayAddr)
+	if iranAddr == "" {
+		if len(creds.IranServers) > 0 && strings.TrimSpace(creds.IranServers[0].Address) != "" {
+			iranAddr = strings.TrimSpace(creds.IranServers[0].Address)
+		} else {
+			iranAddr = strings.TrimSpace(creds.IranServerAddr)
+		}
+	}
+	if iranAddr != "" {
+		res.IranPingMs = measureIranRelayPingMs(iranAddr)
+		if res.IranPingMs > 0 {
+			res.EstPhonePingMs = 20 + res.IranPingMs + res.LatencyMs
+		}
+	}
 	return res, nil
 }
 

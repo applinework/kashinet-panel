@@ -517,6 +517,29 @@ export default function SurfsharkModal({
   const [ikev2Cluster, setIkev2Cluster] = useState<string>('');
   const [ikev2InboundIds, setIkev2InboundIds] = useState<number[]>([]);
   const [ikev2IranIp, setIkev2IranIp] = useState<string>('');
+  const [ikev2TimerMin, setIkev2TimerMin] = useState<number>(0);
+  const [ikev2TestAllRunning, setIkev2TestAllRunning] = useState<boolean>(false);
+  const [ikev2TestProgress, setIkev2TestProgress] = useState<string>('');
+  const [ikev2ScanRunning, setIkev2ScanRunning] = useState<boolean>(false);
+  const [ikev2ScanCount, setIkev2ScanCount] = useState<number>(5);
+  const [ikev2ScanProgress, setIkev2ScanProgress] = useState<string>('');
+  const [ikev2ScanResults, setIkev2ScanResults] = useState<
+    Array<{
+      connectionName: string;
+      countryCode?: string;
+      location?: string;
+      connected: boolean;
+      exitIp?: string;
+      latencyMs?: number;
+      jitterMs?: number;
+      packet64kOk?: boolean;
+      downloadMbps?: number;
+      iranPingMs?: number;
+      estPhonePingMs?: number;
+      message?: string;
+    }>
+  >([]);
+  const ikev2ScanStopRef = useRef<boolean>(false);
   const [ikev2Saving, setIkev2Saving] = useState<boolean>(false);
   const [ikev2Adding, setIkev2Adding] = useState<boolean>(false);
   const [ikev2BusyTag, setIkev2BusyTag] = useState<string>('');
@@ -1288,6 +1311,101 @@ export default function SurfsharkModal({
       }
     } finally {
       setIkev2BusyTag('');
+    }
+  };
+
+  const handleTestAllIkev2Tunnels = useCallback(async () => {
+    const list = data?.ikev2?.tunnels || [];
+    if (list.length === 0 || ikev2TestAllRunning) return;
+    setIkev2TestAllRunning(true);
+    try {
+      for (let i = 0; i < list.length; i++) {
+        const t = list[i];
+        setIkev2TestProgress(`${i + 1}/${list.length}`);
+        setIkev2BusyTag(t.outboundTag);
+        await HttpUtil.post(
+          '/panel/api/xray/surfshark/testIkev2Tunnel',
+          { outboundTag: t.outboundTag, iranRelayAddr: ikev2IranIp.trim() },
+          JSON_OPTS,
+        );
+        await loadAccount();
+      }
+      messageApi.success(isFa ? 'تست همه تانل‌های IKEv2 کامل شد ✅' : 'All IKEv2 tunnels tested');
+    } finally {
+      setIkev2BusyTag('');
+      setIkev2TestProgress('');
+      setIkev2TestAllRunning(false);
+    }
+  }, [data?.ikev2?.tunnels, ikev2IranIp, ikev2TestAllRunning, isFa, loadAccount, messageApi]);
+
+  useEffect(() => {
+    if (!open || ikev2TimerMin <= 0) return;
+    const id = window.setInterval(() => {
+      void handleTestAllIkev2Tunnels();
+    }, ikev2TimerMin * 60 * 1000);
+    return () => window.clearInterval(id);
+  }, [open, ikev2TimerMin, handleTestAllIkev2Tunnels]);
+
+  const handleScanIkev2Locations = async () => {
+    const preferred = ['DE', 'NL', 'TR', 'AT', 'FR', 'CH', 'RO', 'BG', 'PL', 'GB', 'IT', 'SE', 'FI'];
+    const pool = [...clusters]
+      .filter((c) => preferred.includes(c.countryCode))
+      .sort((a, b) => (a.load || 0) - (b.load || 0));
+    const seenCountry = new Set<string>();
+    const targets: SurfsharkCluster[] = [];
+    for (const c of pool) {
+      if (targets.length >= ikev2ScanCount) break;
+      if (!seenCountry.has(c.countryCode)) {
+        seenCountry.add(c.countryCode);
+        targets.push(c);
+      }
+    }
+    if (targets.length === 0) {
+      messageApi.warning(isFa ? 'لیست لوکیشن‌ها هنوز لود نشده است' : 'No clusters loaded');
+      return;
+    }
+    ikev2ScanStopRef.current = false;
+    setIkev2ScanResults([]);
+    setIkev2ScanRunning(true);
+    try {
+      const collected: typeof ikev2ScanResults = [];
+      for (let i = 0; i < targets.length; i++) {
+        if (ikev2ScanStopRef.current) break;
+        const c = targets[i];
+        setIkev2ScanProgress(`${i + 1}/${targets.length} (${c.countryCode})`);
+        const res = await HttpUtil.post(
+          '/panel/api/xray/surfshark/probeIkev2Location',
+          {
+            connectionName: c.connectionName,
+            countryCode: c.countryCode,
+            location: c.location,
+            iranRelayAddr: ikev2IranIp.trim(),
+          },
+          JSON_OPTS,
+        );
+        if (res?.success && res.obj) {
+          collected.push(res.obj as (typeof ikev2ScanResults)[number]);
+        } else {
+          collected.push({
+            connectionName: c.connectionName,
+            countryCode: c.countryCode,
+            location: c.location,
+            connected: false,
+            message: res?.msg || 'probe failed',
+          });
+        }
+        const sorted = [...collected].sort((a, b) => {
+          if (a.connected !== b.connected) return a.connected ? -1 : 1;
+          const pa = a.estPhonePingMs || a.latencyMs || 9999;
+          const pb = b.estPhonePingMs || b.latencyMs || 9999;
+          if (pa !== pb) return pa - pb;
+          return (b.downloadMbps || 0) - (a.downloadMbps || 0);
+        });
+        setIkev2ScanResults(sorted);
+      }
+    } finally {
+      setIkev2ScanProgress('');
+      setIkev2ScanRunning(false);
     }
   };
 
@@ -2932,18 +3050,127 @@ export default function SurfsharkModal({
                   </Row>
                 </Card>
 
-                <Input
-                  size="small"
-                  allowClear
-                  style={{ maxWidth: 320 }}
-                  value={ikev2IranIp}
-                  onChange={(e) => setIkev2IranIp(e.target.value)}
-                  placeholder={
-                    isFa
-                      ? 'آی‌پی سرور ایران (رله) برای تست پینگ واقعی گوشی'
-                      : 'Iran relay IP (optional) for real phone ping'
-                  }
-                />
+                <Space wrap size="small">
+                  <Input
+                    size="small"
+                    allowClear
+                    style={{ width: 220 }}
+                    value={ikev2IranIp}
+                    onChange={(e) => setIkev2IranIp(e.target.value)}
+                    placeholder={isFa ? 'آی‌پی سرور ایران (رله)' : 'Iran relay IP (optional)'}
+                  />
+                  <Button
+                    size="small"
+                    icon={<RadarChartOutlined />}
+                    loading={ikev2TestAllRunning}
+                    disabled={!data?.ikev2?.tunnels?.length || ikev2ScanRunning}
+                    onClick={() => void handleTestAllIkev2Tunnels()}
+                  >
+                    {ikev2TestAllRunning
+                      ? `${isFa ? 'در حال تست' : 'Testing'} ${ikev2TestProgress}`
+                      : isFa
+                        ? 'تست همه تانل‌ها'
+                        : 'Test All Tunnels'}
+                  </Button>
+                  <Select
+                    size="small"
+                    style={{ width: 135 }}
+                    value={ikev2TimerMin}
+                    onChange={setIkev2TimerMin}
+                    options={[
+                      { value: 0, label: isFa ? 'تایمر: خاموش' : 'Timer: Off' },
+                      { value: 5, label: isFa ? 'هر ۵ دقیقه' : 'Every 5 min' },
+                      { value: 15, label: isFa ? 'هر ۱۵ دقیقه' : 'Every 15 min' },
+                      { value: 30, label: isFa ? 'هر ۳۰ دقیقه' : 'Every 30 min' },
+                    ]}
+                  />
+                  <Select
+                    size="small"
+                    style={{ width: 95 }}
+                    value={ikev2ScanCount}
+                    onChange={setIkev2ScanCount}
+                    disabled={ikev2ScanRunning}
+                    options={[
+                      { value: 5, label: isFa ? '۵ کشور' : '5 locs' },
+                      { value: 8, label: isFa ? '۸ کشور' : '8 locs' },
+                      { value: 12, label: isFa ? '۱۲ کشور' : '12 locs' },
+                    ]}
+                  />
+                  {ikev2ScanRunning ? (
+                    <Button
+                      size="small"
+                      danger
+                      onClick={() => {
+                        ikev2ScanStopRef.current = true;
+                      }}
+                    >
+                      {isFa ? `توقف (${ikev2ScanProgress})` : `Stop (${ikev2ScanProgress})`}
+                    </Button>
+                  ) : (
+                    <Button
+                      size="small"
+                      type="primary"
+                      ghost
+                      icon={<ThunderboltOutlined />}
+                      disabled={ikev2TestAllRunning}
+                      onClick={() => void handleScanIkev2Locations()}
+                    >
+                      {isFa ? 'اسکن دونه دونه لوکیشن‌ها' : 'Scan Locations 1-by-1'}
+                    </Button>
+                  )}
+                </Space>
+
+                {ikev2ScanResults.length > 0 && (
+                  <Table
+                    size="small"
+                    rowKey="connectionName"
+                    pagination={false}
+                    dataSource={ikev2ScanResults}
+                    columns={[
+                      {
+                        title: isFa ? 'لوکیشن' : 'Location',
+                        render: (_: unknown, r: (typeof ikev2ScanResults)[number]) =>
+                          `${r.countryCode ? `${countryFlag(r.countryCode)} ` : ''}${r.location || r.connectionName}`,
+                      },
+                      {
+                        title: isFa ? 'پینگ / نوسان' : 'Ping / Jitter',
+                        render: (_: unknown, r: (typeof ikev2ScanResults)[number]) =>
+                          r.connected ? (
+                            <Text>
+                              {r.latencyMs ?? 0}ms (J{r.jitterMs ?? 0})
+                              {r.iranPingMs ? ` • گوشی≈${r.estPhonePingMs}ms` : ''}
+                            </Text>
+                          ) : (
+                            <Tag color="red">{r.message || 'Fail'}</Tag>
+                          ),
+                      },
+                      {
+                        title: '64KB / Mbps',
+                        render: (_: unknown, r: (typeof ikev2ScanResults)[number]) =>
+                          r.connected ? (
+                            <Text strong>
+                              {r.packet64kOk ? '✓' : '✗'} • {r.downloadMbps ?? 0} Mbps
+                            </Text>
+                          ) : (
+                            '-'
+                          ),
+                      },
+                      {
+                        title: '',
+                        render: (_: unknown, r: (typeof ikev2ScanResults)[number]) =>
+                          r.connected ? (
+                            <Button
+                              size="small"
+                              type="link"
+                              onClick={() => setIkev2Cluster(r.connectionName)}
+                            >
+                              {isFa ? 'انتخاب' : 'Select'}
+                            </Button>
+                          ) : null,
+                      },
+                    ]}
+                  />
+                )}
 
                 <Table<SurfsharkIKEv2Tunnel>
                   size="small"
