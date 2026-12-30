@@ -1,0 +1,184 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>KashiNet</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: #060308;
+      color: #fff;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    }
+    #eyeCanvas {
+      position: fixed;
+      inset: 0;
+      width: 100vw;
+      height: 100vh;
+      display: block;
+    }
+    .overlay {
+      position: fixed;
+      inset: 0;
+      z-index: 2;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: space-between;
+      padding: 46px 20px 36px;
+      background: linear-gradient(180deg, rgba(6,3,8,0.82) 0%, rgba(6,3,8,0.08) 45%, rgba(6,3,8,0.88) 100%);
+      pointer-events: none;
+    }
+    .brand {
+      text-align: center;
+    }
+    .brand h1 {
+      font-size: 38px;
+      font-weight: 800;
+      letter-spacing: 0.22em;
+      text-transform: uppercase;
+      color: #fff;
+      text-shadow: 0 0 22px rgba(255,42,85,0.95), 0 0 46px rgba(168,58,243,0.65);
+    }
+    .brand p {
+      margin-top: 6px;
+      font-size: 12px;
+      letter-spacing: 0.16em;
+      text-transform: uppercase;
+      color: rgba(255,214,226,0.82);
+    }
+    .card {
+      pointer-events: auto;
+      width: 100%;
+      max-width: 380px;
+      padding: 18px;
+      border-radius: 16px;
+      background: rgba(14, 10, 20, 0.86);
+      border: 1px solid rgba(255, 42, 85, 0.38);
+      box-shadow: 0 14px 40px rgba(0, 0, 0, 0.65);
+      backdrop-filter: blur(16px);
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    .input {
+      width: 100%;
+      height: 44px;
+      padding: 0 14px;
+      border-radius: 10px;
+      border: 1px solid rgba(255,255,255,0.16);
+      background: rgba(255,255,255,0.06);
+      color: #fff;
+      font-size: 14px;
+      outline: none;
+    }
+    .input:focus { border-color: #ff2a55; }
+    .btn {
+      width: 100%;
+      height: 44px;
+      border: none;
+      border-radius: 10px;
+      font-size: 14px;
+      font-weight: 700;
+      color: #fff;
+      cursor: pointer;
+      background: linear-gradient(135deg, #ff2a55 0%, #a83af3 100%);
+      box-shadow: 0 6px 20px rgba(255, 42, 85, 0.35);
+    }
+    .btn-ghost {
+      background: rgba(255,255,255,0.08);
+      border: 1px solid rgba(34,197,94,0.45);
+      color: #86efac;
+      box-shadow: none;
+      font-size: 12px;
+    }
+    .splash-bar {
+      width: 100%;
+      max-width: 240px;
+      height: 4px;
+      border-radius: 99px;
+      background: rgba(255,255,255,0.12);
+      overflow: hidden;
+      margin: 0 auto 8px;
+    }
+    .splash-fill {
+      width: 45%;
+      height: 100%;
+      border-radius: 99px;
+      background: linear-gradient(90deg, #ff2a55, #a83af3);
+      animation: slide 1.1s ease-in-out infinite;
+    }
+    @keyframes slide {
+      0% { transform: translateX(-100%); }
+      100% { transform: translateX(260%); }
+    }
+    .status-text {
+      text-align: center;
+      font-size: 13px;
+      color: rgba(255,255,255,0.78);
+    }
+  </style>
+</head>
+<body>
+  <canvas id="eyeCanvas"></canvas>
+  <div class="overlay">
+    <div class="brand">
+      <h1>KashiNet</h1>
+      <p>Reseller Control Center</p>
+    </div>
+
+    <div id="splashBox" class="card" style="display:none; text-align:center;">
+      <div class="splash-bar"><div class="splash-fill"></div></div>
+      <div class="status-text">Connecting to Panel...</div>
+    </div>
+
+    <div id="setupBox" class="card" style="display:none;">
+      <button id="autoBtn" class="btn btn-ghost" style="display:none;"></button>
+      <input id="urlInput" class="input" type="url" placeholder="https://your-panel.com:2053/path/" />
+      <button id="connectBtn" class="btn">Connect &amp; Save</button>
+    </div>
+  </div>
+
+  <script src="crimsonEyeEngine.js"></script>
+  <script>
+    const canvas = document.getElementById('eyeCanvas');
+    if (window.mountCrimsonEye) {
+      window.mountCrimsonEye(canvas);
+    }
+
+    const params = new URLSearchParams(window.location.search);
+    const mode = params.get('mode') || 'setup';
+    const native = window.KashiNetNative;
+    const savedUrl = native ? native.getSavedUrl() : '';
+    const clipUrl = native ? native.getClipboardUrl() : '';
+
+    if (mode === 'splash' && savedUrl) {
+      document.getElementById('splashBox').style.display = 'flex';
+      setTimeout(() => {
+        if (native) native.openSaved();
+      }, 1400);
+    } else {
+      document.getElementById('setupBox').style.display = 'flex';
+      const input = document.getElementById('urlInput');
+      if (savedUrl) input.value = savedUrl;
+
+      if (clipUrl) {
+        const autoBtn = document.getElementById('autoBtn');
+        autoBtn.style.display = 'block';
+        autoBtn.textContent = 'Auto-Connect: ' + clipUrl;
+        autoBtn.onclick = () => { if (native) native.connect(clipUrl); };
+      }
+
+      document.getElementById('connectBtn').onclick = () => {
+        const val = input.value.trim();
+        if (!val) return;
+        if (native) native.connect(val);
+      };
+    }
+  </script>
+</body>
+</html>
