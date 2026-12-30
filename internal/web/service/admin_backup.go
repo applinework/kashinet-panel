@@ -261,7 +261,7 @@ func pruneAdminBackupDB(tmpDB *gorm.DB, targetUser *model.User, role *model.Admi
 					return err
 				}
 			} else if err := tx.Exec(
-				"DELETE FROM inbound_fallbacks WHERE master_inbound_id NOT IN ? OR child_inbound_id NOT IN ?",
+				"DELETE FROM inbound_fallbacks WHERE master_id NOT IN ? OR child_id NOT IN ?",
 				keptInboundIDs, keptInboundIDs,
 			).Error; err != nil {
 				return err
