@@ -272,11 +272,7 @@ func ensureStrongSwanInstalled() error {
 	if _, err := exec.LookPath("swanctl"); err == nil {
 		return nil
 	}
-	cmd := exec.Command("sh", "-c", "DEBIAN_FRONTEND=noninteractive apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq strongswan-swanctl charon-systemd libcharon-extra-plugins libstrongswan-extra-plugins")
-	if out, err := cmd.CombinedOutput(); err != nil {
-		return fmt.Errorf("failed to install strongswan: %w (%s)", err, strings.TrimSpace(string(out)))
-	}
-	return nil
+	return common.NewError("strongSwan (swanctl) is not installed; run: apt-get update && apt-get install -y strongswan-swanctl charon-systemd libcharon-extra-plugins libstrongswan-extra-plugins && systemctl restart x-ui")
 }
 
 func ensureStrongSwanIsolatedConfig() error {

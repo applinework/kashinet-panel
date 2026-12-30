@@ -74,6 +74,11 @@ fi
 
 install -m 755 "$BIN_SRC" "$TARGET_BIN"
 curl -fsSL --retry 2 --connect-timeout 10 "${CURL_PROXY_ARGS[@]}" "https://raw.githubusercontent.com/${REPO}/main/x-ui.sh" -o /usr/bin/x-ui && chmod +x /usr/bin/x-ui || true
+if ! command -v swanctl >/dev/null 2>&1 && command -v apt-get >/dev/null 2>&1; then
+    echo "[*] Installing strongSwan for Surfshark IKEv2 support..."
+    DEBIAN_FRONTEND=noninteractive apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq strongswan-swanctl charon-systemd libcharon-extra-plugins libstrongswan-extra-plugins || true
+fi
+mkdir -p /etc/strongswan.d /etc/swanctl/conf.d /etc/swanctl/x509ca
 if [[ -d /etc/systemd/system ]]; then
     mkdir -p /etc/systemd/system/x-ui.service.d
     cat > /etc/systemd/system/x-ui.service.d/20-ikev2.conf <<'EOF'
