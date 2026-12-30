@@ -1,6 +1,8 @@
 package controller
 
 import (
+	"fmt"
+	"net/http"
 	"strconv"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
@@ -16,6 +18,7 @@ type AdminController struct {
 	apiTokenService panel.ApiTokenService
 	clientService   service.ClientService
 	inboundService  service.InboundService
+	serverService   service.ServerService
 	xrayService     service.XrayService
 }
 
@@ -27,6 +30,8 @@ func NewAdminController(g *gin.RouterGroup) *AdminController {
 
 func (a *AdminController) initRouter(g *gin.RouterGroup) {
 	g.GET("/current", a.current)
+	g.GET("/backup", a.backupSelf)
+	g.GET("/backup/:id", a.backupByAdminID)
 	g.GET("/list", requireAdminPermission("admins", "view"), a.list)
 	g.GET("/stats", requireAdminPermission("admins", "view"), a.stats)
 	g.GET("/get/:id", requireAdminPermission("admins", "view"), a.get)
@@ -41,6 +46,7 @@ func (a *AdminController) initRouter(g *gin.RouterGroup) {
 	g.POST("/users/activateDisabled/:id", requireAdminPermission("users", "update"), a.activateDisabledUsers)
 	g.POST("/users/removeAll/:id", requireAdminPermission("users", "delete"), a.removeAllUsers)
 	g.POST("/users/syncInbounds/:id", requireAdminPermission("users", "update"), a.syncInboundsUsers)
+	g.POST("/backupPermission/:id", requireAdminPermission("admins", "update"), a.setBackupPermission)
 	g.POST("/botToken/:id", requireAdminPermission("admins", "update"), a.issueBotToken)
 }
 
@@ -56,9 +62,11 @@ func (a *AdminController) current(c *gin.Context) {
 		"status":        user.Status,
 		"roleId":        user.RoleId,
 		"role_id":       user.RoleId,
-		"profileTitle":  user.ProfileTitle,
-		"profile_title": user.ProfileTitle,
-		"permissions":   role.PermissionsJSON,
+		"profileTitle":        user.ProfileTitle,
+		"profile_title":       user.ProfileTitle,
+		"canDownloadBackup":   user.CanDownloadBackup || role.OwnerRole,
+		"can_download_backup": user.CanDownloadBackup || role.OwnerRole,
+		"permissions":         role.PermissionsJSON,
 		"limits":        role.LimitsJSON,
 		"features":      role.FeaturesJSON,
 		"access":        role.AccessJSON,
@@ -233,18 +241,87 @@ func (a *AdminController) syncInboundsUsers(c *gin.Context) {
 		jsonMsg(c, "sync inbounds", err)
 		return
 	}
-	updated, needRestart, err := a.clientService.SyncInboundsForAdmin(&a.inboundService, id, req.InboundIds, req.Action)
+	res, err := a.clientService.SyncInboundsForAdminWithRole(&a.inboundService, id, req.InboundIds, req.Action)
 	if err != nil {
 		jsonMsg(c, "sync inbounds", err)
 		return
 	}
-	if needRestart {
+	if res.NeedRestart {
 		a.xrayService.SetToNeedRestart()
 	}
-	if updated > 0 {
+	if res.Count > 0 {
 		notifyClientsChanged()
 	}
-	jsonObj(c, gin.H{"count": updated, "action": req.Action}, nil)
+	jsonObj(c, gin.H{
+		"count":       res.Count,
+		"action":      req.Action,
+		"roleUpdated": res.RoleUpdated,
+		"roleName":    res.RoleName,
+	}, nil)
+}
+
+func (a *AdminController) backupSelf(c *gin.Context) {
+	user, role, ok := loginActiveAdminRole(c)
+	if !ok {
+		return
+	}
+	if !role.OwnerRole && !user.CanDownloadBackup {
+		pureJsonMsg(c, http.StatusForbidden, false, "database backup download is not approved by administrator")
+		return
+	}
+	a.streamAdminBackup(c, user.Id)
+}
+
+func (a *AdminController) backupByAdminID(c *gin.Context) {
+	user, role, ok := loginActiveAdminRole(c)
+	if !ok {
+		return
+	}
+	id, err := strconv.Atoi(c.Param("id"))
+	if err != nil {
+		jsonMsg(c, I18nWeb(c, "get"), err)
+		return
+	}
+	if !role.OwnerRole && !roleAllowsPermission(role, "admins", "view") && !(id == user.Id && user.CanDownloadBackup) {
+		pureJsonMsg(c, http.StatusForbidden, false, "admins.view permission or backup approval required")
+		return
+	}
+	a.streamAdminBackup(c, id)
+}
+
+func (a *AdminController) streamAdminBackup(c *gin.Context, adminID int) {
+	data, filename, err := a.serverService.ExportAdminDB(adminID)
+	if err != nil {
+		jsonMsg(c, I18nWeb(c, "pages.index.getDatabaseError"), err)
+		return
+	}
+	if !filenameRegex.MatchString(filename) {
+		_ = c.AbortWithError(http.StatusBadRequest, fmt.Errorf("invalid filename"))
+		return
+	}
+	c.Header("Content-Type", "application/octet-stream")
+	c.Header("Content-Disposition", "attachment; filename="+filename)
+	_, _ = c.Writer.Write(data)
+}
+
+func (a *AdminController) setBackupPermission(c *gin.Context) {
+	id, err := strconv.Atoi(c.Param("id"))
+	if err != nil {
+		jsonMsg(c, I18nWeb(c, "get"), err)
+		return
+	}
+	var req struct {
+		Enabled bool `json:"enabled"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		jsonMsg(c, "set backup permission", err)
+		return
+	}
+	if err := a.adminService.SetBackupPermission(id, req.Enabled); err != nil {
+		jsonMsg(c, "set backup permission", err)
+		return
+	}
+	jsonObj(c, gin.H{"id": id, "canDownloadBackup": req.Enabled}, nil)
 }
 
 func (a *AdminController) issueBotToken(c *gin.Context) {

@@ -1,7 +1,7 @@
 import '@/pg-ui/styles/pasarguard.css'
 import { useState } from 'react';
-import { Button, Input, Modal, Select, Space, Typography } from 'antd';
-import { CopyOutlined, KeyOutlined, LinkOutlined } from '@ant-design/icons';
+import { Button, Input, Modal, Select, Space, Switch, Tag, Typography } from 'antd';
+import { CopyOutlined, DatabaseOutlined, DownloadOutlined, KeyOutlined, LinkOutlined } from '@ant-design/icons';
 import { HttpUtil } from '@/utils';
 import { useTranslation } from 'react-i18next';
 import { Plus } from 'lucide-react';
@@ -43,6 +43,63 @@ export default function AdminsPage() {
   const [botTokenLoading, setBotTokenLoading] = useState(false)
   const [botTokenAdminId, setBotTokenAdminId] = useState<number | null>(null)
   const [issuedBotToken, setIssuedBotToken] = useState<string>('')
+  const [backupModalOpen, setBackupModalOpen] = useState(false)
+  const [backupLoading, setBackupLoading] = useState(false)
+  const [backupAdmins, setBackupAdmins] = useState<{ id: number; username: string; roleSlug?: string; canDownloadBackup?: boolean }[]>([])
+  const [backupAdminId, setBackupAdminId] = useState<number | null>(null)
+
+  const openBackupModal = async () => {
+    setBackupModalOpen(true)
+    try {
+      const res = await HttpUtil.get<{ id: number; username: string; roleSlug?: string; canDownloadBackup?: boolean }[]>(
+        '/panel/api/admins/list',
+        undefined,
+        { silent: true },
+      )
+      if (res?.success && Array.isArray(res.obj)) {
+        setBackupAdmins(res.obj)
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  const selectedBackupAdmin = backupAdmins.find((a) => a.id === backupAdminId) ?? null
+
+  const toggleBackupApproval = async (enabled: boolean) => {
+    if (!backupAdminId) return
+    setBackupLoading(true)
+    try {
+      const res = await HttpUtil.post<{ id: number; canDownloadBackup: boolean }>(
+        `/panel/api/admins/backupPermission/${backupAdminId}`,
+        { enabled },
+        { headers: { 'Content-Type': 'application/json' }, silent: true },
+      )
+      if (res?.success) {
+        setBackupAdmins((prev) =>
+          prev.map((a) => (a.id === backupAdminId ? { ...a, canDownloadBackup: enabled } : a)),
+        )
+        queryClient.invalidateQueries({ queryKey: ['pg-ui', 'admins'] })
+        toast.success(
+          enabled
+            ? `DB backup download approved for "${selectedBackupAdmin?.username ?? `#${backupAdminId}`}"`
+            : `DB backup download revoked for "${selectedBackupAdmin?.username ?? `#${backupAdminId}`}"`,
+        )
+      } else {
+        toast.error(res?.msg || 'Failed to update backup permission')
+      }
+    } finally {
+      setBackupLoading(false)
+    }
+  }
+
+  const downloadSelectedAdminBackup = () => {
+    if (!backupAdminId) {
+      toast.error('Please select an admin.')
+      return
+    }
+    window.location.href = `${window.X_UI_BASE_PATH || ''}panel/api/admins/backup/${backupAdminId}`
+  }
 
   const openBotTokenModal = async () => {
     setBotTokenOpen(true)
@@ -99,15 +156,22 @@ export default function AdminsPage() {
     }
     setSyncLoading(true)
     try {
-      const res = await HttpUtil.post<{ count: number }>(
+      const res = await HttpUtil.post<{ count: number; roleUpdated?: boolean; roleName?: string }>(
         `/panel/api/admins/users/syncInbounds/${syncAdminId}`,
         { inboundIds: syncInboundIds, action },
         { headers: { 'Content-Type': 'application/json' }, silent: true },
       )
       if (res?.success) {
+        if (res.obj?.roleUpdated) {
+          queryClient.invalidateQueries({ queryKey: ['pg-ui', 'roles'] })
+        }
+        const roleNote =
+          action === 'attach' && res.obj?.roleUpdated && res.obj?.roleName
+            ? ` (also added to role "${res.obj.roleName}")`
+            : ''
         toast.success(
           action === 'attach'
-            ? `Applied to ${res.obj?.count ?? 0} clients of this admin!`
+            ? `Applied to ${res.obj?.count ?? 0} clients of this admin${roleNote}!`
             : `Detached from ${res.obj?.count ?? 0} clients of this admin!`,
         )
         setSyncOpen(false)
@@ -323,7 +387,10 @@ export default function AdminsPage() {
         </div>
 
         {canUpdateAdmins && (
-          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginBottom: 10 }}>
+          <div style={{ display: 'flex', justifyContent: 'flex-end', flexWrap: 'wrap', gap: 8, marginBottom: 10 }}>
+            <Button icon={<DatabaseOutlined />} onClick={openBackupModal}>
+              Reseller DB Backup
+            </Button>
             <Button icon={<KeyOutlined />} onClick={openBotTokenModal}>
               Admin Bot API Token
             </Button>
@@ -345,7 +412,7 @@ export default function AdminsPage() {
           destroyOnHidden
         >
           <Typography.Paragraph type="secondary" style={{ marginTop: 0 }}>
-            Select an admin and one or more inbounds to automatically attach or detach them across all clients owned by that admin.
+            Select an admin and one or more inbounds to automatically attach or detach them across all clients owned by that admin. When attaching, selected inbounds are also added to the admin&apos;s role if not already defined.
           </Typography.Paragraph>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
             <div>
@@ -384,6 +451,73 @@ export default function AdminsPage() {
                 Apply to All Admin Clients
               </Button>
             </Space>
+          </div>
+        </Modal>
+
+        <Modal
+          open={backupModalOpen}
+          title="Reseller Database Backup & Approval"
+          onCancel={() => setBackupModalOpen(false)}
+          footer={null}
+          destroyOnHidden
+        >
+          <Typography.Paragraph type="secondary" style={{ marginTop: 0 }}>
+            Select a reseller to download an isolated SQLite backup containing only their clients and sanitized inbounds, or approve/revoke their permission to download it themselves.
+          </Typography.Paragraph>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+            <div>
+              <Typography.Text strong>Admin / Reseller:</Typography.Text>
+              <Select
+                showSearch
+                optionFilterProp="label"
+                style={{ width: '100%', marginTop: 4 }}
+                placeholder="Select admin..."
+                value={backupAdminId}
+                onChange={(v) => setBackupAdminId(v)}
+                options={backupAdmins.map((a) => ({
+                  value: a.id,
+                  label: `${a.username} (#${a.id})${a.roleSlug === 'owner' ? ' • Owner' : a.canDownloadBackup ? ' • Approved' : ' • Locked'}`,
+                }))}
+              />
+            </div>
+
+            {selectedBackupAdmin && selectedBackupAdmin.roleSlug !== 'owner' && (
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  padding: '10px 12px',
+                  borderRadius: 8,
+                  border: '1px solid rgba(128,128,128,0.2)',
+                }}
+              >
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+                  <Typography.Text strong>Allow reseller self-backup</Typography.Text>
+                  <Tag
+                    color={selectedBackupAdmin.canDownloadBackup ? 'green' : 'default'}
+                    style={{ width: 'fit-content', margin: 0 }}
+                  >
+                    {selectedBackupAdmin.canDownloadBackup ? 'Approved' : 'Not Approved'}
+                  </Tag>
+                </div>
+                <Switch
+                  checked={Boolean(selectedBackupAdmin.canDownloadBackup)}
+                  loading={backupLoading}
+                  onChange={toggleBackupApproval}
+                />
+              </div>
+            )}
+
+            <Button
+              type="primary"
+              icon={<DownloadOutlined />}
+              disabled={!backupAdminId}
+              onClick={downloadSelectedAdminBackup}
+              block
+            >
+              Download Isolated DB Backup
+            </Button>
           </div>
         </Modal>
 

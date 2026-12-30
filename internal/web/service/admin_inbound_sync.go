@@ -1,12 +1,75 @@
 package service
 
 import (
+	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 )
+
+// SyncAdminInboundsResult reports how many clients changed and whether the admin's role was updated.
+type SyncAdminInboundsResult struct {
+	Count       int
+	NeedRestart bool
+	RoleUpdated bool
+	RoleName    string
+}
+
+func ensureRoleAllowedInbounds(roleID int, inboundIDs []int) (bool, string, error) {
+	cleanIDs := normalizeAllowedInboundIDs(inboundIDs)
+	if roleID <= 0 || len(cleanIDs) == 0 {
+		return false, "", nil
+	}
+	db := database.GetDB()
+	var role model.AdminRole
+	if err := db.Where("id = ?", roleID).First(&role).Error; err != nil {
+		return false, "", err
+	}
+	if role.OwnerRole {
+		return false, role.Name, nil
+	}
+
+	root := map[string]any{}
+	if strings.TrimSpace(role.AccessJSON) != "" {
+		_ = json.Unmarshal([]byte(role.AccessJSON), &root)
+		if root == nil {
+			root = map[string]any{}
+		}
+	}
+
+	var existing []int
+	if v, ok := roleAccessValue(root, "allowed_inbound_ids", "allowedInboundIds"); ok {
+		existing = normalizeAllowedInboundIDs(roleAccessIntSlice(v))
+	}
+	allowAll := false
+	if v, ok := roleAccessValue(root, "allowAllInbounds", "allow_all_inbounds"); ok && roleAccessBoolValue(v) {
+		allowAll = true
+	}
+
+	merged := normalizeAllowedInboundIDs(append(slices.Clone(existing), cleanIDs...))
+	slices.Sort(existing)
+	slices.Sort(merged)
+	if !allowAll && slices.Equal(existing, merged) {
+		return false, role.Name, nil
+	}
+
+	root["allowed_inbound_ids"] = merged
+	delete(root, "allowedInboundIds")
+	delete(root, "allowAllInbounds")
+	delete(root, "allow_all_inbounds")
+
+	encoded, err := json.Marshal(root)
+	if err != nil {
+		return false, role.Name, err
+	}
+	if err := db.Model(&model.AdminRole{}).Where("id = ?", role.Id).Update("access", string(encoded)).Error; err != nil {
+		return false, role.Name, err
+	}
+	return true, role.Name, nil
+}
 
 // ExtractAllowedInboundIDsFromAccess extracts normalized positive inbound IDs
 // from a decoded AdminRole Access map (supporting both allowed_inbound_ids and
@@ -51,19 +114,32 @@ func (s *ClientService) SyncInboundsForAdmin(
 	inboundIDs []int,
 	action string,
 ) (int, bool, error) {
+	res, err := s.SyncInboundsForAdminWithRole(inboundService, adminID, inboundIDs, action)
+	return res.Count, res.NeedRestart, err
+}
+
+// SyncInboundsForAdminWithRole also registers attached inbounds on non-owner roles
+// before applying them across the admin's clients.
+func (s *ClientService) SyncInboundsForAdminWithRole(
+	inboundService *InboundService,
+	adminID int,
+	inboundIDs []int,
+	action string,
+) (SyncAdminInboundsResult, error) {
+	var out SyncAdminInboundsResult
 	if adminID <= 0 {
-		return 0, false, fmt.Errorf("invalid admin id")
+		return out, fmt.Errorf("invalid admin id")
 	}
 	cleanIDs := normalizeAllowedInboundIDs(inboundIDs)
 	if len(cleanIDs) == 0 {
-		return 0, false, fmt.Errorf("at least one inbound is required")
+		return out, fmt.Errorf("at least one inbound is required")
 	}
 	act := strings.ToLower(strings.TrimSpace(action))
 	if act == "" {
 		act = "attach"
 	}
 	if act != "attach" && act != "detach" {
-		return 0, false, fmt.Errorf("unsupported action: %s", action)
+		return out, fmt.Errorf("unsupported action: %s", action)
 	}
 
 	isOwner := false
@@ -75,6 +151,15 @@ func (s *ClientService) SyncInboundsForAdmin(
 		}
 	}
 
+	if act == "attach" && adminUser.RoleId > 0 && !isOwner {
+		updated, roleName, err := ensureRoleAllowedInbounds(adminUser.RoleId, cleanIDs)
+		if err != nil {
+			return out, err
+		}
+		out.RoleUpdated = updated
+		out.RoleName = roleName
+	}
+
 	var emails []string
 	query := database.GetDB().Model(&model.ClientRecord{})
 	if isOwner {
@@ -83,28 +168,32 @@ func (s *ClientService) SyncInboundsForAdmin(
 		query = query.Where("owner_admin_id = ?", adminID)
 	}
 	if err := query.Pluck("email", &emails).Error; err != nil {
-		return 0, false, err
+		return out, err
 	}
 	emails = FilterVisibleClientEmails(emails)
 	if len(emails) == 0 {
-		return 0, false, nil
+		return out, nil
 	}
 
 	if act == "attach" {
 		res, nr, err := s.BulkAttach(inboundService, emails, cleanIDs)
+		out.NeedRestart = nr
 		if err != nil {
-			return 0, nr, err
+			return out, err
 		}
 		if len(res.Attached) == 0 && len(res.Skipped) == 0 && len(res.Errors) > 0 {
-			return 0, nr, fmt.Errorf("%s", res.Errors[0])
+			return out, fmt.Errorf("%s", res.Errors[0])
 		}
-		return len(res.Attached), nr, nil
+		out.Count = len(res.Attached)
+		return out, nil
 	}
 	res, nr, err := s.BulkDetach(inboundService, emails, cleanIDs)
+	out.NeedRestart = nr
 	if err != nil {
-		return 0, nr, err
+		return out, err
 	}
-	return len(res.Detached), nr, nil
+	out.Count = len(res.Detached)
+	return out, nil
 }
 
 // SyncAddedInboundsForRole automatically attaches newly granted inbound IDs to

@@ -29,6 +29,7 @@ type AdminPayload struct {
 	SubscriptionDomain       string         `json:"subscriptionDomain" form:"subscriptionDomain"`
 	SubscriptionTemplatePath string         `json:"subscriptionTemplatePath" form:"subscriptionTemplatePath"`
 	Note                     string         `json:"note" form:"note"`
+	CanDownloadBackup        *bool          `json:"canDownloadBackup" form:"canDownloadBackup"`
 	NotificationFilters      map[string]any `json:"notificationFilters" form:"notificationFilters"`
 	PermissionOverrides      map[string]any `json:"permissionOverrides" form:"permissionOverrides"`
 }
@@ -50,6 +51,7 @@ type AdminView struct {
 	SubscriptionDomain       string `json:"subscriptionDomain"`
 	SubscriptionTemplatePath string `json:"subscriptionTemplatePath"`
 	Note                     string `json:"note"`
+	CanDownloadBackup        bool   `json:"canDownloadBackup"`
 	NotificationFilters      any    `json:"notificationFilters"`
 	PermissionOverrides      any    `json:"permissionOverrides"`
 	CreatedAt                int64  `json:"createdAt"`
@@ -121,6 +123,7 @@ func adminToView(user *model.User, role *model.AdminRole, totalUsers int64) *Adm
 		SubscriptionDomain:       user.SubscriptionDomain,
 		SubscriptionTemplatePath: user.SubscriptionTemplatePath,
 		Note:                     user.Note,
+		CanDownloadBackup:        user.CanDownloadBackup,
 		NotificationFilters:      decodeAdminJSON(user.NotificationFiltersJSON),
 		PermissionOverrides:      decodeAdminJSON(user.PermissionOverridesJSON),
 		CreatedAt:                user.CreatedAt,
@@ -337,6 +340,7 @@ func (s *AdminService) Create(payload AdminPayload) (*AdminView, error) {
 		SubscriptionDomain:       strings.TrimSpace(payload.SubscriptionDomain),
 		SubscriptionTemplatePath: strings.TrimSpace(payload.SubscriptionTemplatePath),
 		Note:                     strings.TrimSpace(payload.Note),
+		CanDownloadBackup:        payload.CanDownloadBackup != nil && *payload.CanDownloadBackup,
 		NotificationFiltersJSON:  marshalAdminMap(payload.NotificationFilters),
 		PermissionOverridesJSON:  marshalAdminMap(payload.PermissionOverrides),
 	}
@@ -408,6 +412,9 @@ func (s *AdminService) Update(id int, payload AdminPayload) (*AdminView, error) 
 		"note":                       strings.TrimSpace(payload.Note),
 		"notification_filters":       marshalAdminMap(payload.NotificationFilters),
 		"permission_overrides":       marshalAdminMap(payload.PermissionOverrides),
+	}
+	if payload.CanDownloadBackup != nil {
+		updates["can_download_backup"] = *payload.CanDownloadBackup
 	}
 
 	if payload.Password != "" {
@@ -601,6 +608,17 @@ func (s *AdminService) ResetUsage(id int) error {
 		return errors.New("admin not found")
 	}
 	return nil
+}
+
+func (s *AdminService) SetBackupPermission(id int, enabled bool) error {
+	if id <= 0 {
+		return common.NewError("invalid admin id")
+	}
+	db := database.GetDB()
+	if err := s.ensureAdminExists(db, id); err != nil {
+		return err
+	}
+	return db.Model(&model.User{}).Where("id = ?", id).Update("can_download_backup", enabled).Error
 }
 
 func (s *AdminService) DisableAllActiveUsers(id int) (int64, error) {

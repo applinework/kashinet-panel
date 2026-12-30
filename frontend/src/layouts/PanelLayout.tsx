@@ -4,6 +4,7 @@ import type { MenuProps } from 'antd';
 import { Outlet, useLocation } from 'react-router';
 import {
   BellOutlined,
+  DatabaseOutlined,
   GlobalOutlined,
   MoonOutlined,
   SunOutlined,
@@ -78,6 +79,13 @@ export default function PanelLayout() {
 
   const adminName = admin?.username || 'Admin';
   const adminInitial = adminName.charAt(0).toUpperCase();
+  const canDownloadMyBackup = Boolean(
+    admin?.canDownloadBackup ||
+      admin?.can_download_backup ||
+      admin?.role?.is_owner ||
+      admin?.role?.ownerRole ||
+      admin?.role?.owner_role,
+  );
   const pageTitle = ROUTE_TITLES[pathname] || 'KashiNet';
 
   return (
@@ -104,6 +112,19 @@ export default function PanelLayout() {
             </div>
 
             <div className="orb-topbar-right">
+              {canDownloadMyBackup && (
+                <button
+                  type="button"
+                  className="orb-pill-btn"
+                  title="Download My DB Backup"
+                  onClick={() => {
+                    window.location.href = `${window.X_UI_BASE_PATH || ''}panel/api/admins/backup`;
+                  }}
+                >
+                  <DatabaseOutlined className="orb-pill-icon" />
+                  <span>Backup</span>
+                </button>
+              )}
               <button
                 id="orb-theme-btn"
                 type="button"

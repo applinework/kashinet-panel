@@ -123,6 +123,8 @@ export interface AdminDetails {
   sub_domain?: string;
   sub_template?: string;
   note?: string;
+  can_download_backup?: boolean;
+  canDownloadBackup?: boolean;
   notification_enable?: unknown;
   permission_overrides?: RoleLimits;
   created_at?: string | number;
@@ -206,6 +208,8 @@ function normalizeAdmin(value: unknown): AdminDetails {
     sub_domain: toString(row.subscriptionDomain ?? row.sub_domain),
     sub_template: toString(row.subscriptionTemplatePath ?? row.sub_template),
     note: toString(row.note),
+    can_download_backup: Boolean(row.canDownloadBackup ?? row.can_download_backup),
+    canDownloadBackup: Boolean(row.canDownloadBackup ?? row.can_download_backup),
     notification_enable: row.notificationFilters ?? row.notification_enable,
     permission_overrides: asRecord(row.permissionOverrides ?? row.permission_overrides) as RoleLimits,
     created_at: row.createdAt === undefined ? toNumber(row.created_at) : toNumber(row.createdAt),
@@ -368,6 +372,16 @@ export function useCreateAdmin() {
   });
 }
 
+export function useSetAdminBackupPermission() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: async ({ adminId, enabled }: { adminId: number; enabled: boolean }) => {
+      return apiPost(`/panel/api/admins/backupPermission/${adminId}`, { enabled });
+    },
+    onSuccess: () => qc.invalidateQueries({ queryKey: ['pg-ui', 'admins'] }),
+  });
+}
+
 export function useModifyAdminById() {
   const qc = useQueryClient();
   return useMutation({
@@ -402,12 +416,23 @@ export function useModifyAdminById() {
         sub_domain: data.sub_domain ?? existing.sub_domain,
         sub_template: data.sub_template ?? existing.sub_template,
         note: data.note ?? existing.note,
+        canDownloadBackup: data.can_download_backup ?? data.canDownloadBackup ?? existing.can_download_backup,
         notification_enable: data.notification_enable ?? existing.notification_enable,
         permission_overrides: data.permission_overrides ?? existing.permission_overrides,
       };
 
       const updated = await apiPost(`/panel/api/admins/update/${adminId}`, pgAdminToHeimdallPayload(merged));
       return normalizeAdmin(updated ?? { ...merged, id: adminId });
+    },
+    onSuccess: () => qc.invalidateQueries({ queryKey: ['pg-ui', 'admins'] }),
+  });
+}
+
+export function useSetAdminBackupPermission() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: async ({ adminId, enabled }: { adminId: number; enabled: boolean }) => {
+      return apiPost(`/panel/api/admins/backupPermission/${adminId}`, { enabled });
     },
     onSuccess: () => qc.invalidateQueries({ queryKey: ['pg-ui', 'admins'] }),
   });
@@ -426,6 +451,16 @@ export function useRemoveAdminById() {
   });
 }
 
+export function useSetAdminBackupPermission() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: async ({ adminId, enabled }: { adminId: number; enabled: boolean }) => {
+      return apiPost(`/panel/api/admins/backupPermission/${adminId}`, { enabled });
+    },
+    onSuccess: () => qc.invalidateQueries({ queryKey: ['pg-ui', 'admins'] }),
+  });
+}
+
 export function useResetAdminUsageById() {
   const qc = useQueryClient();
   return useMutation({
@@ -435,6 +470,16 @@ export function useResetAdminUsageById() {
       await apiPost(`/panel/api/admins/resetUsage/${adminId}`);
       const updated = await apiGet(`/panel/api/admins/get/${adminId}`);
       return normalizeAdmin(updated ?? { id: adminId });
+    },
+    onSuccess: () => qc.invalidateQueries({ queryKey: ['pg-ui', 'admins'] }),
+  });
+}
+
+export function useSetAdminBackupPermission() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: async ({ adminId, enabled }: { adminId: number; enabled: boolean }) => {
+      return apiPost(`/panel/api/admins/backupPermission/${adminId}`, { enabled });
     },
     onSuccess: () => qc.invalidateQueries({ queryKey: ['pg-ui', 'admins'] }),
   });

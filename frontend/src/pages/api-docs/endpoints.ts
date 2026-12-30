@@ -623,6 +623,24 @@ export const sections: readonly Section[] = [
       },
       {
         method: 'GET',
+        path: '/panel/api/admins/backup',
+        summary:
+          'Download an isolated SQLite database backup containing only the authenticated reseller admin\'s own clients and sanitized inbounds. Requires owner approval (canDownloadBackup).',
+      },
+      {
+        method: 'GET',
+        path: '/panel/api/admins/backup/:id',
+        summary:
+          'Download an isolated SQLite database backup for a specific admin by ID. Allowed for owners, admins with admins.view permission, or the admin themselves when approved.',
+      },
+      {
+        method: 'POST',
+        path: '/panel/api/admins/backupPermission/:id',
+        summary:
+          'Approve or revoke a reseller admin\'s permission to download their own isolated database backup.',
+      },
+      {
+        method: 'GET',
         path: '/panel/api/server/getMigration',
         summary:
           'Stream a cross-engine migration file as an attachment: a .dump (SQL text) on SQLite, or a .db SQLite database built from the live data on PostgreSQL.',

@@ -1,6 +1,6 @@
 import { useTranslation } from 'react-i18next';
 import type { AdminDetails, AdminsListResponse } from '@/pg-ui/service/api'
-import { useActivateAllDisabledUsersById, useBulkActivateAllDisabledUsers, useBulkDeleteAdmins, useBulkDisableAdmins, useBulkDisableAllActiveUsers, useBulkEnableAdmins, useBulkRemoveAllUsers, useBulkResetAdminsUsage, useGetAdmins, useDisableAllActiveUsersById, useRemoveAllUsersById } from '@/pg-ui/service/api';
+import { useActivateAllDisabledUsersById, useBulkActivateAllDisabledUsers, useBulkDeleteAdmins, useBulkDisableAdmins, useBulkDisableAllActiveUsers, useBulkEnableAdmins, useBulkRemoveAllUsers, useBulkResetAdminsUsage, useGetAdmins, useDisableAllActiveUsersById, useRemoveAllUsersById, useSetAdminBackupPermission } from '@/pg-ui/service/api';
 import { DataTable } from './data-table';
 import { setupColumns } from './columns';
 import { Filters } from './filters';
@@ -223,6 +223,7 @@ export default function AdminsTable({ onEdit, onDelete, onToggleStatus, onResetU
   const bulkDisableAllActiveUsersMutation = useBulkDisableAllActiveUsers()
   const bulkActivateAllDisabledUsersMutation = useBulkActivateAllDisabledUsers()
   const bulkRemoveAllUsersMutation = useBulkRemoveAllUsers()
+  const setBackupPermissionMutation = useSetAdminBackupPermission()
 
   const {
     data: adminsResponse,
@@ -836,6 +837,29 @@ export default function AdminsTable({ onEdit, onDelete, onToggleStatus, onResetU
   }
   const activeBulkActionConfig = bulkAction ? bulkActionConfigs[bulkAction] : null
 
+  const handleDownloadBackup = useCallback((admin: AdminDetails) => {
+    const adminId = getAdminId(admin)
+    if (adminId == null) return
+    window.location.href = `${window.X_UI_BASE_PATH || ''}panel/api/admins/backup/${adminId}`
+  }, [getAdminId])
+
+  const handleToggleBackupPermission = useCallback(async (admin: AdminDetails) => {
+    const adminId = getAdminId(admin)
+    if (adminId == null) return
+    const nextEnabled = !admin.can_download_backup
+    try {
+      await setBackupPermissionMutation.mutateAsync({ adminId, enabled: nextEnabled })
+      patchAdminInAdminsCache(queryClient, adminId, { can_download_backup: nextEnabled, canDownloadBackup: nextEnabled })
+      toast.success(
+        nextEnabled
+          ? `DB backup download approved for "${admin.username}"`
+          : `DB backup download revoked for "${admin.username}"`,
+      )
+    } catch {
+      toast.error(`Failed to update DB backup permission for "${admin.username}"`)
+    }
+  }, [getAdminId, queryClient, setBackupPermissionMutation])
+
   const columns = setupColumns({
     t,
     handleSort,
@@ -848,6 +872,8 @@ export default function AdminsTable({ onEdit, onDelete, onToggleStatus, onResetU
     onDisableAllActiveUsers: canUpdateAllUsers ? handleDisableAllActiveUsersClick : undefined,
     onActivateAllDisabledUsers: canUpdateAllUsers ? handleActivateAllDisabledUsersClick : undefined,
     onRemoveAllUsers: canDeleteAllUsers ? handleRemoveAllUsersClick : undefined,
+    onDownloadBackup: handleDownloadBackup,
+    onToggleBackupPermission: canUpdateAdmins ? handleToggleBackupPermission : undefined,
   })
 
   const isCurrentlyLoading = isLoading || (isFetching && !adminsResponse)

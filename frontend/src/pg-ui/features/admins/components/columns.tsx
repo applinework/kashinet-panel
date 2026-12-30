@@ -1,6 +1,6 @@
 import type { AdminDetails } from '@/pg-ui/service/api';
 import type { ColumnDef, Row, Table } from '@tanstack/react-table';
-import { ChevronDown, MoreVertical, Pen, Power, PowerOff, RefreshCw, Trash2, Users, UserCheck, UserMinus, UserRound, UserRoundKey, UserX } from 'lucide-react';
+import { ChevronDown, Database, MoreVertical, Pen, Power, PowerOff, RefreshCw, ShieldCheck, ShieldOff, Trash2, Users, UserCheck, UserMinus, UserRound, UserRoundKey, UserX } from 'lucide-react';
 import { Button } from '@/pg-ui/components/ui/button';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from '@/pg-ui/components/ui/dropdown-menu';
 import { AdminStatusBadge } from './admin-status-badge';
@@ -21,6 +21,8 @@ interface ColumnSetupProps {
   onDisableAllActiveUsers?: (admin: AdminDetails) => void
   onActivateAllDisabledUsers?: (admin: AdminDetails) => void
   onRemoveAllUsers?: (admin: AdminDetails) => void
+  onDownloadBackup?: (admin: AdminDetails) => void
+  onToggleBackupPermission?: (admin: AdminDetails) => void
 }
 
 const createSortButton = (
@@ -75,6 +77,8 @@ export const setupColumns = ({
   onDisableAllActiveUsers,
   onActivateAllDisabledUsers,
   onRemoveAllUsers,
+  onDownloadBackup,
+  onToggleBackupPermission,
 }: ColumnSetupProps): ColumnDef<AdminDetails>[] => [
   {
     id: 'select',
@@ -194,7 +198,9 @@ export const setupColumns = ({
         (!isOwnerTarget && toggleStatus ? 1 : 0) +
         (!isOwnerTarget && onDisableAllActiveUsers ? 1 : 0) +
         (!isOwnerTarget && onActivateAllDisabledUsers ? 1 : 0) +
-        (!isOwnerTarget && onRemoveAllUsers ? 1 : 0)
+        (!isOwnerTarget && onRemoveAllUsers ? 1 : 0) +
+        (onDownloadBackup ? 1 : 0) +
+        (!isOwnerTarget && onToggleBackupPermission ? 1 : 0)
       const canDeleteAdmin = !isOwnerTarget && row.original.username !== currentAdminUsername && !!onDelete
       const hasActions = nonDestructiveActionCount > 0 || canDeleteAdmin
 
@@ -262,6 +268,32 @@ export const setupColumns = ({
                 >
                   <UserCheck className="mr-2 h-4 w-4" />
                   {t('admins.activateAllDisabledUsers')}
+                </DropdownMenuItem>
+              )}
+              {onDownloadBackup && (
+                <DropdownMenuItem
+                  onSelect={e => {
+                    e.stopPropagation()
+                    onDownloadBackup(row.original)
+                  }}
+                >
+                  <Database className="mr-2 h-4 w-4" />
+                  Download DB Backup
+                </DropdownMenuItem>
+              )}
+              {!isOwnerTarget && onToggleBackupPermission && (
+                <DropdownMenuItem
+                  onSelect={e => {
+                    e.stopPropagation()
+                    onToggleBackupPermission(row.original)
+                  }}
+                >
+                  {row.original.can_download_backup ? (
+                    <ShieldOff className="mr-2 h-4 w-4" />
+                  ) : (
+                    <ShieldCheck className="mr-2 h-4 w-4" />
+                  )}
+                  {row.original.can_download_backup ? 'Revoke DB Backup' : 'Approve DB Backup'}
                 </DropdownMenuItem>
               )}
               {!isOwnerTarget && onRemoveAllUsers && (
