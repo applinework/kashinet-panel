@@ -224,6 +224,34 @@ interface SurfsharkKeyAudit {
   conflicts?: SurfsharkKeyConflict[];
 }
 
+interface SurfsharkIKEv2Tunnel {
+  id: string;
+  outboundTag: string;
+  connectionName: string;
+  countryCode?: string;
+  location?: string;
+  ifId: number;
+  interfaceName: string;
+  tableId: number;
+  rulePriority: number;
+  virtualIp?: string;
+  exitIp?: string;
+  status: string;
+  lastError?: string;
+  targetInboundIds?: number[];
+  inboundTags?: string[];
+  updatedAt?: number;
+}
+
+interface SurfsharkIKEv2Config {
+  username?: string;
+  password?: string;
+  customCaCert?: string;
+  hasCustomCa?: boolean;
+  tunnels?: SurfsharkIKEv2Tunnel[];
+  updatedAt?: number;
+}
+
 interface SurfsharkData {
   privateKey?: string;
   publicKey?: string;
@@ -236,6 +264,7 @@ interface SurfsharkData {
   resolveDirectIp?: boolean;
   autoRotate?: SurfsharkAutoRotateConfig;
   youtubeAdFree?: SurfsharkYouTubeAdFreeConfig;
+  ikev2?: SurfsharkIKEv2Config;
   recommendedMtu?: number;
   kernelTunSupported?: boolean;
   hasKey?: boolean;
@@ -475,6 +504,15 @@ export default function SurfsharkModal({
   const [ytLoading, setYtLoading] = useState<boolean>(false);
   const [ytBenchLoading, setYtBenchLoading] = useState<boolean>(false);
   const [ytBenchResults, setYtBenchResults] = useState<ServerBenchResult[]>([]);
+
+  const [ikev2User, setIkev2User] = useState<string>('');
+  const [ikev2Pass, setIkev2Pass] = useState<string>('');
+  const [ikev2CustomCA, setIkev2CustomCA] = useState<string>('');
+  const [ikev2Cluster, setIkev2Cluster] = useState<string>('');
+  const [ikev2InboundIds, setIkev2InboundIds] = useState<number[]>([]);
+  const [ikev2Saving, setIkev2Saving] = useState<boolean>(false);
+  const [ikev2Adding, setIkev2Adding] = useState<boolean>(false);
+  const [ikev2BusyTag, setIkev2BusyTag] = useState<string>('');
 
   const [inbounds, setInbounds] = useState<InboundOption[]>([]);
   const [perUserMode, setPerUserMode] = useState<'clean_single' | 'single_port' | 'clone' | 'bind'>('clean_single');
@@ -1110,6 +1148,124 @@ export default function SurfsharkModal({
       }
     } finally {
       setYtLoading(false);
+    }
+  };
+
+  const handleSaveIkev2Config = async (resetCa = false) => {
+    setIkev2Saving(true);
+    try {
+      const res = await HttpUtil.post(
+        '/panel/api/xray/surfshark/saveIkev2Config',
+        {
+          username: ikev2User.trim(),
+          password: ikev2Pass.trim(),
+          customCaCert: resetCa ? '' : ikev2CustomCA.trim(),
+          resetCa,
+        },
+        JSON_OPTS,
+      );
+      if (res?.success) {
+        messageApi.success(
+          isFa
+            ? resetCa
+              ? 'گواهی به حالت پیش‌فرض Surfshark Root CA بازنشانی شد'
+              : 'تنظیمات IKEv2 ذخیره شد'
+            : resetCa
+              ? 'Reset to embedded Surfshark Root CA'
+              : 'IKEv2 settings saved',
+        );
+        if (resetCa) setIkev2CustomCA('');
+        setIkev2Pass('');
+        await loadData();
+      } else {
+        messageApi.error(res?.msg || 'Failed to save IKEv2 settings');
+      }
+    } finally {
+      setIkev2Saving(false);
+    }
+  };
+
+  const handleAddIkev2Tunnel = async () => {
+    if (!ikev2Cluster) {
+      messageApi.warning(isFa ? 'ابتدا یک لوکیشن انتخاب کنید' : 'Select a location first');
+      return;
+    }
+    const found = clusters.find((c) => c.connectionName === ikev2Cluster);
+    setIkev2Adding(true);
+    try {
+      const res = await HttpUtil.post(
+        '/panel/api/xray/surfshark/addIkev2Tunnel',
+        {
+          connectionName: ikev2Cluster,
+          countryCode: found?.countryCode || '',
+          location: found?.location || '',
+          targetInboundIds: ikev2InboundIds,
+        },
+        JSON_OPTS,
+      );
+      if (res?.success && res.obj) {
+        const t = res.obj as SurfsharkIKEv2Tunnel;
+        messageApi.success(
+          isFa
+            ? `اوت‌باند ${t.outboundTag} (${t.interfaceName}) ساخته شد${t.exitIp ? ` • IP: ${t.exitIp}` : ''}`
+            : `Created ${t.outboundTag} (${t.interfaceName})`,
+        );
+        await loadData();
+        onRefreshXrayData?.();
+      } else {
+        messageApi.error(res?.msg || 'Failed to create IKEv2 outbound');
+        await loadData();
+      }
+    } finally {
+      setIkev2Adding(false);
+    }
+  };
+
+  const handleDeleteIkev2Tunnel = async (outboundTag: string) => {
+    setIkev2BusyTag(outboundTag);
+    try {
+      const res = await HttpUtil.post(
+        '/panel/api/xray/surfshark/deleteIkev2Tunnel',
+        { outboundTag },
+        JSON_OPTS,
+      );
+      if (res?.success) {
+        messageApi.success(isFa ? `اوت‌باند ${outboundTag} حذف شد` : `Removed ${outboundTag}`);
+        await loadData();
+        onRefreshXrayData?.();
+      } else {
+        messageApi.error(res?.msg || 'Failed to delete IKEv2 outbound');
+      }
+    } finally {
+      setIkev2BusyTag('');
+    }
+  };
+
+  const handleTestIkev2Tunnel = async (outboundTag: string) => {
+    setIkev2BusyTag(outboundTag);
+    try {
+      const res = await HttpUtil.post(
+        '/panel/api/xray/surfshark/testIkev2Tunnel',
+        { outboundTag },
+        JSON_OPTS,
+      );
+      if (res?.success && res.obj) {
+        const r = res.obj as { connected?: boolean; exitIp?: string; downloadMbps?: number; latencyMs?: number; message?: string };
+        if (r.connected) {
+          messageApi.success(
+            isFa
+              ? `متصل ✅ | IP: ${r.exitIp} | پینگ: ${r.latencyMs}ms${r.downloadMbps ? ` | سرعت: ${r.downloadMbps} Mbps` : ''}`
+              : `Connected | IP: ${r.exitIp} | ${r.latencyMs}ms${r.downloadMbps ? ` | ${r.downloadMbps} Mbps` : ''}`,
+          );
+        } else {
+          messageApi.warning(r.message || (isFa ? 'پاسخی از تانل دریافت نشد' : 'No response from tunnel'));
+        }
+        await loadData();
+      } else {
+        messageApi.error(res?.msg || 'Test failed');
+      }
+    } finally {
+      setIkev2BusyTag('');
     }
   };
 
@@ -2585,6 +2741,257 @@ export default function SurfsharkModal({
                     ]}
                   />
                 )}
+              </Space>
+            ),
+          },
+          {
+            key: 'ikev2',
+            label: isFa ? 'IKEv2 (سرعت بالا)' : 'IKEv2 (Standalone)',
+            children: (
+              <Space direction="vertical" style={{ width: '100%' }} size="middle">
+                <Alert
+                  type="info"
+                  showIcon
+                  message={
+                    isFa
+                      ? 'اوت‌باند مستقل IKEv2 (strongSwan + xfrmN) — بدون بالانسر'
+                      : 'Standalone IKEv2 Outbound (strongSwan + xfrmN)'
+                  }
+                  description={
+                    isFa
+                      ? 'گواهی Surfshark Root CA به‌صورت پیش‌فرض داخل پنل تعبیه شده است. هر لوکیشن روی یک اینترفیس ایزوله xfrmN ساخته می‌شود (بدون تغییر مسیر اصلی سرور یا DNS) و به‌عنوان اوت‌باند freedom مجزا در Xray ثبت می‌شود.'
+                      : 'Surfshark Root CA is embedded by default. Each location gets an isolated xfrmN interface and standalone Xray freedom outbound without touching default routes or /etc/resolv.conf.'
+                  }
+                />
+
+                <Card
+                  size="small"
+                  title={isFa ? '۱. اطلاعات حساب Manual Setup → IKEv2 و گواهی CA' : '1. IKEv2 Credentials & Root CA'}
+                  extra={
+                    <Tag color={data?.ikev2?.hasCustomCa ? 'purple' : 'green'}>
+                      {data?.ikev2?.hasCustomCa
+                        ? isFa ? 'گواهی سفارشی فعال' : 'Custom CA Active'
+                        : isFa ? 'Surfshark Root CA پیش‌فرض فعال' : 'Default Surfshark CA Active'}
+                    </Tag>
+                  }
+                >
+                  <Space direction="vertical" style={{ width: '100%' }} size="small">
+                    <Row gutter={[12, 10]}>
+                      <Col xs={24} md={12}>
+                        <Input
+                          value={ikev2User}
+                          onChange={(e) => setIkev2User(e.target.value)}
+                          placeholder={
+                            data?.ikev2?.username
+                              ? isFa
+                                ? `ذخیره‌شده: ${data.ikev2.username}`
+                                : `Saved: ${data.ikev2.username}`
+                              : isFa
+                                ? 'یوزرنیم IKEv2 سورف‌شارک'
+                                : 'Surfshark IKEv2 Username'
+                          }
+                        />
+                      </Col>
+                      <Col xs={24} md={12}>
+                        <Input.Password
+                          value={ikev2Pass}
+                          onChange={(e) => setIkev2Pass(e.target.value)}
+                          placeholder={
+                            data?.ikev2?.password
+                              ? isFa
+                                ? 'پسورد ذخیره است (برای تغییر وارد کنید)'
+                                : 'Password saved (enter to change)'
+                              : isFa
+                                ? 'پسورد IKEv2 سورف‌شارک'
+                                : 'Surfshark IKEv2 Password'
+                          }
+                        />
+                      </Col>
+                    </Row>
+
+                    <Input.TextArea
+                      rows={3}
+                      value={ikev2CustomCA}
+                      onChange={(e) => setIkev2CustomCA(e.target.value)}
+                      placeholder={
+                        isFa
+                          ? 'اختیاری: اگر بعداً گواهی Root CA جدیدی داشتید اینجا پیست کنید (PEM)...'
+                          : 'Optional: paste a custom Root CA PEM certificate to override the embedded Surfshark CA...'
+                      }
+                    />
+
+                    <Space wrap>
+                      <Button
+                        type="primary"
+                        icon={<SaveOutlined />}
+                        loading={ikev2Saving}
+                        onClick={() => void handleSaveIkev2Config(false)}
+                      >
+                        {isFa ? 'ذخیره تنظیمات IKEv2' : 'Save IKEv2 Settings'}
+                      </Button>
+                      <label style={{ cursor: 'pointer' }}>
+                        <input
+                          type="file"
+                          accept=".crt,.pem,.cer"
+                          style={{ display: 'none' }}
+                          onChange={async (e) => {
+                            const f = e.target.files?.[0];
+                            if (!f) return;
+                            const txt = await f.text();
+                            setIkev2CustomCA(txt.trim());
+                            e.target.value = '';
+                          }}
+                        />
+                        <Button icon={<UploadOutlined />} onClick={(ev) => (ev.currentTarget.previousSibling as HTMLInputElement)?.click()}>
+                          {isFa ? 'آپلود فایل .crt / .pem جدید' : 'Upload .crt / .pem'}
+                        </Button>
+                      </label>
+                      {data?.ikev2?.hasCustomCa && (
+                        <Button
+                          danger
+                          loading={ikev2Saving}
+                          onClick={() => void handleSaveIkev2Config(true)}
+                        >
+                          {isFa ? 'بازگشت به گواهی پیش‌فرض' : 'Reset to Default CA'}
+                        </Button>
+                      )}
+                    </Space>
+                  </Space>
+                </Card>
+
+                <Card
+                  size="small"
+                  title={isFa ? '۲. ساخت اوت‌باند IKEv2 و اتصال مستقیم به اینباند (اختیاری)' : '2. Create Standalone IKEv2 Outbound'}
+                >
+                  <Row gutter={[12, 10]} align="middle">
+                    <Col xs={24} md={10}>
+                      <Select
+                        showSearch
+                        style={{ width: '100%' }}
+                        value={ikev2Cluster || undefined}
+                        onChange={(v) => setIkev2Cluster(v)}
+                        optionFilterProp="label"
+                        placeholder={isFa ? 'انتخاب لوکیشن (مثلاً Frankfurt)' : 'Select location'}
+                        options={clusters.map((c) => ({
+                          value: c.connectionName,
+                          label: `${countryFlag(c.countryCode)} ${c.country} - ${c.location} (${c.load}%)`,
+                        }))}
+                      />
+                    </Col>
+                    <Col xs={24} md={9}>
+                      <Select
+                        mode="multiple"
+                        allowClear
+                        style={{ width: '100%' }}
+                        value={ikev2InboundIds}
+                        onChange={setIkev2InboundIds}
+                        placeholder={
+                          isFa
+                            ? 'اتصال مستقیم اینباندها (اختیاری - بدون بالانسر)'
+                            : 'Bind inbounds directly (optional)'
+                        }
+                        options={inbounds.map((ib) => ({
+                          value: ib.id,
+                          label: `${ib.remark || ib.tag} (:${ib.port || ''})`,
+                        }))}
+                      />
+                    </Col>
+                    <Col xs={24} md={5}>
+                      <Button
+                        block
+                        type="primary"
+                        icon={<PlusOutlined />}
+                        loading={ikev2Adding}
+                        onClick={() => void handleAddIkev2Tunnel()}
+                      >
+                        {isFa ? 'ساخت اوت‌باند' : 'Create'}
+                      </Button>
+                    </Col>
+                  </Row>
+                </Card>
+
+                <Table<SurfsharkIKEv2Tunnel>
+                  size="small"
+                  rowKey="outboundTag"
+                  pagination={false}
+                  locale={{
+                    emptyText: isFa ? 'هنوز تانل IKEv2 ساخته نشده است' : 'No IKEv2 tunnels yet',
+                  }}
+                  dataSource={data?.ikev2?.tunnels || []}
+                  columns={[
+                    {
+                      title: isFa ? 'اوت‌باند / لوکیشن' : 'Outbound / Location',
+                      render: (_: unknown, r: SurfsharkIKEv2Tunnel) => (
+                        <Space direction="vertical" size={0}>
+                          <Text strong>{r.outboundTag}</Text>
+                          <Text type="secondary" style={{ fontSize: 12 }}>
+                            {r.countryCode ? `${countryFlag(r.countryCode)} ` : ''}
+                            {r.location || r.connectionName}
+                          </Text>
+                        </Space>
+                      ),
+                    },
+                    {
+                      title: 'Interface / VIP',
+                      render: (_: unknown, r: SurfsharkIKEv2Tunnel) => (
+                        <Space direction="vertical" size={0}>
+                          <Tag>{r.interfaceName}</Tag>
+                          <Text type="secondary" style={{ fontSize: 12 }}>
+                            {r.virtualIp || '-'}
+                          </Text>
+                        </Space>
+                      ),
+                    },
+                    {
+                      title: isFa ? 'وضعیت / Exit IP' : 'Status / Exit IP',
+                      render: (_: unknown, r: SurfsharkIKEv2Tunnel) => (
+                        <Space direction="vertical" size={0}>
+                          <Tag color={r.status === 'connected' ? 'green' : r.status === 'error' ? 'red' : 'gold'}>
+                            {r.status}
+                          </Tag>
+                          <Text style={{ fontSize: 12 }}>{r.exitIp || r.lastError || '-'}</Text>
+                        </Space>
+                      ),
+                    },
+                    {
+                      title: isFa ? 'اینباند متصل' : 'Inbounds',
+                      render: (_: unknown, r: SurfsharkIKEv2Tunnel) =>
+                        r.inboundTags && r.inboundTags.length > 0 ? (
+                          <Space wrap size={4}>
+                            {r.inboundTags.map((tg) => (
+                              <Tag key={tg} color="blue">
+                                {tg}
+                              </Tag>
+                            ))}
+                          </Space>
+                        ) : (
+                          <Text type="secondary">-</Text>
+                        ),
+                    },
+                    {
+                      title: '',
+                      render: (_: unknown, r: SurfsharkIKEv2Tunnel) => (
+                        <Space>
+                          <Button
+                            size="small"
+                            icon={<RadarChartOutlined />}
+                            loading={ikev2BusyTag === r.outboundTag}
+                            onClick={() => void handleTestIkev2Tunnel(r.outboundTag)}
+                          >
+                            {isFa ? 'تست' : 'Test'}
+                          </Button>
+                          <Button
+                            size="small"
+                            danger
+                            icon={<DeleteOutlined />}
+                            loading={ikev2BusyTag === r.outboundTag}
+                            onClick={() => void handleDeleteIkev2Tunnel(r.outboundTag)}
+                          />
+                        </Space>
+                      ),
+                    },
+                  ]}
+                />
               </Space>
             ),
           },

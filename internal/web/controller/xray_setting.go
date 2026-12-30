@@ -482,6 +482,38 @@ func (a *XraySettingController) surfshark(c *gin.Context) {
 		resp, err = a.SurfsharkService.GetKeyAudit()
 	case "autoFixKeys":
 		resp, err = a.SurfsharkService.AutoFixKeyConflicts()
+	case "saveIkev2Config":
+		var req integration.SurfsharkIKEv2ConfigRequest
+		if bindErr := c.ShouldBindJSON(&req); bindErr != nil {
+			err = bindErr
+			break
+		}
+		resp, err = a.SurfsharkService.SaveIKEv2Config(req)
+	case "addIkev2Tunnel":
+		var req integration.SurfsharkIKEv2AddRequest
+		if bindErr := c.ShouldBindJSON(&req); bindErr != nil {
+			err = bindErr
+			break
+		}
+		resp, err = a.SurfsharkService.AddIKEv2Tunnel(req)
+	case "deleteIkev2Tunnel":
+		var payload struct {
+			OutboundTag string `json:"outboundTag"`
+		}
+		if bindErr := c.ShouldBindJSON(&payload); bindErr != nil {
+			err = bindErr
+			break
+		}
+		resp, err = a.SurfsharkService.DeleteIKEv2Tunnel(payload.OutboundTag)
+	case "testIkev2Tunnel":
+		var payload struct {
+			OutboundTag string `json:"outboundTag"`
+		}
+		if bindErr := c.ShouldBindJSON(&payload); bindErr != nil {
+			err = bindErr
+			break
+		}
+		resp, err = a.SurfsharkService.TestIKEv2Tunnel(payload.OutboundTag)
 	default:
 		jsonMsg(c, "unknown action", common.NewError("unknown action"))
 		return

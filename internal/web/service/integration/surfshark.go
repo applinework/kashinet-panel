@@ -445,6 +445,7 @@ type SurfsharkCredentials struct {
 	ResolveDirectIP    bool                         `json:"resolveDirectIp"`
 	AutoRotate         SurfsharkAutoRotateConfig    `json:"autoRotate"`
 	YouTubeAdFree      SurfsharkYouTubeAdFreeConfig `json:"youtubeAdFree"`
+	IKEv2              SurfsharkIKEv2Config         `json:"ikev2"`
 	RecommendedMTU     int                          `json:"recommendedMtu"`
 	KernelTunSupported bool                         `json:"kernelTunSupported"`
 	HasKey             bool                         `json:"hasKey"`
@@ -1886,6 +1887,7 @@ func (s *SurfsharkService) GetData() (*SurfsharkCredentials, error) {
 		}
 	}
 	creds.KernelTunSupported = !xray.KernelTunBlocked()
+	creds.IKEv2.HasCustomCA = strings.TrimSpace(creds.IKEv2.CustomCACert) != ""
 	if tpl, tErr := s.GetXrayConfigTemplate(); tErr == nil {
 		creds.KeyAudit = AuditKeyUsage(creds, tpl)
 	}
