@@ -429,6 +429,11 @@ func (s *Server) startTask(restartXray bool, loc *time.Location) {
 	_, _ = s.cron.AddJob("@every 5m", job.NewAutoBackupJob())
 	_, _ = s.cron.AddJob("@every 5m", job.NewSurfsharkRotateJob())
 	_, _ = s.cron.AddJob("@every 10s", job.NewSurfsharkGuardJob())
+	_, _ = s.cron.AddJob("@every 1m", job.NewSurfsharkIKEv2WatchdogJob())
+	go func() {
+		time.Sleep(5 * time.Second)
+		job.NewSurfsharkIKEv2WatchdogJob().Run()
+	}()
 	_, _ = s.cron.AddJob("@every 1m", job.NewOpsMonitorJob())
 	go (&service.OpenVPNOutboundService{}).StartAllEnabled()
 	go (&service.OpenVPNInboundService{}).StartAllEnabled()

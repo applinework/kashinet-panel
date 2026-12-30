@@ -12,6 +12,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
@@ -65,6 +66,7 @@ LqP/9PGZTSJiwmtRHJ/N5qYWIh9ju83APvLm/AGBTR2pXmj9G3KdVOkpIC7L35dI
 -----END CERTIFICATE-----`
 
 var (
+	surfsharkIKEv2Mu    sync.Mutex
 	surfsharkIKEv2VIPRe = regexp.MustCompile(`10\.\d{1,3}\.\d{1,3}\.\d{1,3}`)
 	surfsharkIKEv2IDRe  = regexp.MustCompile(`[^a-z0-9-]+`)
 )
@@ -455,6 +457,8 @@ func (s *SurfsharkService) SaveIKEv2Config(req SurfsharkIKEv2ConfigRequest) (*Su
 
 // AddIKEv2Tunnel creates an isolated strongSwan xfrmN tunnel and registers it as a standalone Xray freedom outbound.
 func (s *SurfsharkService) AddIKEv2Tunnel(req SurfsharkIKEv2AddRequest) (*SurfsharkIKEv2Tunnel, error) {
+	surfsharkIKEv2Mu.Lock()
+	defer surfsharkIKEv2Mu.Unlock()
 	creds, err := s.GetData()
 	if err != nil {
 		return nil, err
@@ -586,6 +590,8 @@ func (s *SurfsharkService) AddIKEv2Tunnel(req SurfsharkIKEv2AddRequest) (*Surfsh
 
 // DeleteIKEv2Tunnel tears down the OS xfrm tunnel and removes the Xray outbound & its direct routing rule.
 func (s *SurfsharkService) DeleteIKEv2Tunnel(outboundTag string) (*SurfsharkIKEv2Config, error) {
+	surfsharkIKEv2Mu.Lock()
+	defer surfsharkIKEv2Mu.Unlock()
 	tag := strings.TrimSpace(outboundTag)
 	if tag == "" {
 		return nil, common.NewError("outboundTag is required")
@@ -699,4 +705,65 @@ func (s *SurfsharkService) TestIKEv2Tunnel(outboundTag string) (*SurfsharkIKEv2T
 	target.UpdatedAt = time.Now().Unix()
 	_ = s.saveCredentialsRaw(creds)
 	return res, nil
+}
+
+func isIKEv2TunnelHealthyLinux(t SurfsharkIKEv2Tunnel) bool {
+	if runtime.GOOS != "linux" {
+		return true
+	}
+	if t.InterfaceName == "" || t.ID == "" || t.TableID <= 0 {
+		return false
+	}
+	if err := exec.Command("ip", "link", "show", "dev", t.InterfaceName).Run(); err != nil {
+		return false
+	}
+	addrOut, err := exec.Command("ip", "-4", "addr", "show", "dev", t.InterfaceName).Output()
+	if err != nil || !strings.Contains(string(addrOut), "10.") {
+		return false
+	}
+	routeOut, err := exec.Command("ip", "route", "show", "table", strconv.Itoa(t.TableID)).Output()
+	if err != nil || !strings.Contains(string(routeOut), "default") {
+		return false
+	}
+	sasOut, err := exec.Command("swanctl", "--list-sas", "--ike", "kashinet-"+t.ID).Output()
+	if err != nil || !strings.Contains(string(sasOut), "ESTABLISHED") {
+		return false
+	}
+	return true
+}
+
+// WatchdogIKEv2Tunnels restores any saved IKEv2 xfrmN tunnels missing after a reboot or dropped connection.
+func (s *SurfsharkService) WatchdogIKEv2Tunnels() {
+	if runtime.GOOS != "linux" {
+		return
+	}
+	if !surfsharkIKEv2Mu.TryLock() {
+		return
+	}
+	defer surfsharkIKEv2Mu.Unlock()
+
+	creds, err := s.GetData()
+	if err != nil || len(creds.IKEv2.Tunnels) == 0 {
+		return
+	}
+	if strings.TrimSpace(creds.IKEv2.Username) == "" || strings.TrimSpace(creds.IKEv2.Password) == "" {
+		return
+	}
+
+	changed := false
+	for i := range creds.IKEv2.Tunnels {
+		t := &creds.IKEv2.Tunnels[i]
+		if isIKEv2TunnelHealthyLinux(*t) {
+			continue
+		}
+		if err := bringUpIKEv2Linux(t, creds.IKEv2); err != nil {
+			t.Status = "error"
+			t.LastError = err.Error()
+		}
+		t.UpdatedAt = time.Now().Unix()
+		changed = true
+	}
+	if changed {
+		_ = s.saveCredentialsRaw(creds)
+	}
 }

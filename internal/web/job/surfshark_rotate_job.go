@@ -29,3 +29,17 @@ func NewSurfsharkGuardJob() *SurfsharkGuardJob {
 func (j *SurfsharkGuardJob) Run() {
 	j.surfsharkService.GuardStickyBalancer()
 }
+
+// SurfsharkIKEv2WatchdogJob restores saved Surfshark IKEv2 xfrmN tunnels after
+// server reboots or unexpected tunnel drops without interrupting healthy tunnels.
+type SurfsharkIKEv2WatchdogJob struct {
+	surfsharkService integration.SurfsharkService
+}
+
+func NewSurfsharkIKEv2WatchdogJob() *SurfsharkIKEv2WatchdogJob {
+	return &SurfsharkIKEv2WatchdogJob{}
+}
+
+func (j *SurfsharkIKEv2WatchdogJob) Run() {
+	j.surfsharkService.WatchdogIKEv2Tunnels()
+}

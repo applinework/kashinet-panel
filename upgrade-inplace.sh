@@ -74,6 +74,14 @@ fi
 
 install -m 755 "$BIN_SRC" "$TARGET_BIN"
 curl -fsSL --retry 2 --connect-timeout 10 "${CURL_PROXY_ARGS[@]}" "https://raw.githubusercontent.com/${REPO}/main/x-ui.sh" -o /usr/bin/x-ui && chmod +x /usr/bin/x-ui || true
+if [[ -d /etc/systemd/system ]]; then
+    mkdir -p /etc/systemd/system/x-ui.service.d
+    cat > /etc/systemd/system/x-ui.service.d/20-ikev2.conf <<'EOF'
+[Service]
+ReadWritePaths=-/etc/strongswan.d -/etc/swanctl
+EOF
+    systemctl daemon-reload 2>/dev/null || true
+fi
 systemctl start x-ui
 sleep 2
 if systemctl is-active --quiet x-ui; then
