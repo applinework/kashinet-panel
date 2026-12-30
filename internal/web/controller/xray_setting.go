@@ -522,6 +522,20 @@ func (a *XraySettingController) surfshark(c *gin.Context) {
 			break
 		}
 		resp, err = a.SurfsharkService.ProbeIKEv2Location(req)
+	case "setupIkev2Balancer":
+		var req integration.SurfsharkIKEv2BalancerRequest
+		if bindErr := c.ShouldBindJSON(&req); bindErr != nil {
+			err = bindErr
+			break
+		}
+		resp, err = a.SurfsharkService.SetupIKEv2Balancer(req)
+	case "setupIkev2YouTube":
+		var req integration.SurfsharkIKEv2YouTubeRequest
+		if bindErr := c.ShouldBindJSON(&req); bindErr != nil {
+			err = bindErr
+			break
+		}
+		resp, err = a.SurfsharkService.SetupIKEv2YouTubeAdFree(req)
 	default:
 		jsonMsg(c, "unknown action", common.NewError("unknown action"))
 		return

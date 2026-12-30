@@ -25,6 +25,8 @@ import (
 
 const (
 	surfsharkIKEv2TagPrefix   = "ss-ikev2-"
+	surfsharkIKEv2BalancerTag = "ss-ikev2-auto"
+	surfsharkIKEv2YTTagPrefix = "ss-ikev2-yt-"
 	surfsharkIKEv2CAPath      = "/etc/swanctl/x509ca/kashinet-surfshark-root.pem"
 	surfsharkIKEv2CharonConf  = "/etc/strongswan.d/kashinet-ikev2.conf"
 	surfsharkIKEv2ConfDir     = "/etc/swanctl/conf.d"
@@ -100,14 +102,59 @@ type SurfsharkIKEv2Tunnel struct {
 	UpdatedAt        int64    `json:"updatedAt"`
 }
 
-// SurfsharkIKEv2Config stores Manual Setup IKEv2 credentials, optional custom Root CA, and active tunnels.
+// SurfsharkIKEv2BalancerConfig stores the zero-disconnect IKEv2 smart balancer state.
+type SurfsharkIKEv2BalancerConfig struct {
+	Enabled              bool     `json:"enabled"`
+	TargetInboundIDs     []int    `json:"targetInboundIds,omitempty"`
+	InboundTags          []string `json:"inboundTags,omitempty"`
+	OutboundTags         []string `json:"outboundTags,omitempty"`
+	AutoSpeedIntervalMin int      `json:"autoSpeedIntervalMin,omitempty"`
+	ActiveFastestTag     string   `json:"activeFastestTag,omitempty"`
+	LastSpeedCheckAt     int64    `json:"lastSpeedCheckAt,omitempty"`
+	UpdatedAt            int64    `json:"updatedAt,omitempty"`
+}
+
+// SurfsharkIKEv2BalancerRequest enables/disables the zero-disconnect IKEv2 smart balancer.
+type SurfsharkIKEv2BalancerRequest struct {
+	Enabled              bool     `json:"enabled"`
+	TargetInboundIDs     []int    `json:"targetInboundIds"`
+	OutboundTags         []string `json:"outboundTags"`
+	AutoSpeedIntervalMin int      `json:"autoSpeedIntervalMin"`
+}
+
+// SurfsharkIKEv2YouTubeConfig stores Ad-Free YouTube IKEv2 state.
+type SurfsharkIKEv2YouTubeConfig struct {
+	Enabled          bool     `json:"enabled"`
+	Mode             string   `json:"mode"` // inbound | split
+	TargetInboundIDs []int    `json:"targetInboundIds,omitempty"`
+	InboundTags      []string `json:"inboundTags,omitempty"`
+	OutboundTag      string   `json:"outboundTag,omitempty"`
+	ConnectionName   string   `json:"connectionName,omitempty"`
+	Location         string   `json:"location,omitempty"`
+	ExitIP           string   `json:"exitIp,omitempty"`
+	PingMs           int64    `json:"pingMs,omitempty"`
+	DownloadMbps     float64  `json:"downloadMbps,omitempty"`
+	UpdatedAt        int64    `json:"updatedAt,omitempty"`
+}
+
+// SurfsharkIKEv2YouTubeRequest configures Ad-Free YouTube over IKEv2.
+type SurfsharkIKEv2YouTubeRequest struct {
+	Enabled          bool   `json:"enabled"`
+	Mode             string `json:"mode"` // inbound | split
+	TargetInboundIDs []int  `json:"targetInboundIds"`
+	ConnectionName   string `json:"connectionName"`
+}
+
+// SurfsharkIKEv2Config stores Manual Setup IKEv2 credentials, optional custom Root CA, active tunnels, balancer, and YT config.
 type SurfsharkIKEv2Config struct {
-	Username     string                 `json:"username"`
-	Password     string                 `json:"password"`
-	CustomCACert string                 `json:"customCaCert,omitempty"`
-	HasCustomCA  bool                   `json:"hasCustomCa"`
-	Tunnels      []SurfsharkIKEv2Tunnel `json:"tunnels,omitempty"`
-	UpdatedAt    int64                  `json:"updatedAt,omitempty"`
+	Username      string                       `json:"username"`
+	Password      string                       `json:"password"`
+	CustomCACert  string                       `json:"customCaCert,omitempty"`
+	HasCustomCA   bool                         `json:"hasCustomCa"`
+	Tunnels       []SurfsharkIKEv2Tunnel       `json:"tunnels,omitempty"`
+	Balancer      SurfsharkIKEv2BalancerConfig `json:"balancer,omitempty"`
+	YouTubeAdFree SurfsharkIKEv2YouTubeConfig  `json:"youtubeAdFree,omitempty"`
+	UpdatedAt     int64                        `json:"updatedAt,omitempty"`
 }
 
 // SurfsharkIKEv2ConfigRequest updates IKEv2 credentials and optional custom Root CA PEM.
@@ -1038,4 +1085,486 @@ func (s *SurfsharkService) WatchdogIKEv2Tunnels() {
 	if changed {
 		_ = s.saveCredentialsRaw(creds)
 	}
+
+	// Periodic speed ranking for active IKEv2 balancer
+	if creds.IKEv2.Balancer.Enabled && creds.IKEv2.Balancer.AutoSpeedIntervalMin > 0 {
+		interval := time.Duration(creds.IKEv2.Balancer.AutoSpeedIntervalMin) * time.Minute
+		if time.Since(time.Unix(creds.IKEv2.Balancer.LastSpeedCheckAt, 0)) >= interval {
+			var bestTag string
+			var bestSpeed float64
+			allowed := make(map[string]bool)
+			for _, tg := range creds.IKEv2.Balancer.OutboundTags {
+				allowed[tg] = true
+			}
+			for i := range creds.IKEv2.Tunnels {
+				t := &creds.IKEv2.Tunnels[i]
+				if len(allowed) > 0 && !allowed[t.OutboundTag] {
+					continue
+				}
+				if strings.HasPrefix(t.OutboundTag, surfsharkIKEv2YTTagPrefix) {
+					continue
+				}
+				if spOut, spErr := exec.Command("curl", "-4", "--interface", t.InterfaceName, "-o", "/dev/null", "-s", "-w", "%{speed_download}", "--max-time", "10", "https://speed.cloudflare.com/__down?bytes=2097152").Output(); spErr == nil {
+					if bps, pErr := strconv.ParseFloat(strings.TrimSpace(string(spOut)), 64); pErr == nil && bps > 0 {
+						mbps := float64(int((bps*8/1_000_000)*100)) / 100
+						t.LastDownloadMbps = mbps
+						if mbps > bestSpeed {
+							bestSpeed = mbps
+							bestTag = t.OutboundTag
+						}
+					}
+				}
+			}
+			creds.IKEv2.Balancer.LastSpeedCheckAt = time.Now().Unix()
+			if bestTag != "" && bestTag != creds.IKEv2.Balancer.ActiveFastestTag {
+				creds.IKEv2.Balancer.ActiveFastestTag = bestTag
+				if tpl, tErr := s.GetXrayConfigTemplate(); tErr == nil {
+					var cfg map[string]any
+					if json.Unmarshal([]byte(tpl), &cfg) == nil {
+						if routing, ok := cfg["routing"].(map[string]any); ok {
+							if rawBal, ok := routing["balancers"].([]any); ok {
+								for _, b := range rawBal {
+									if bm, ok := b.(map[string]any); ok && bm["tag"] == surfsharkIKEv2BalancerTag {
+										bm["fallbackTag"] = bestTag
+									}
+								}
+							}
+						}
+						if updatedTpl, mErr := json.MarshalIndent(cfg, "", "  "); mErr == nil {
+							_ = s.SaveXrayConfigTemplate(string(updatedTpl))
+						}
+					}
+				}
+			}
+			_ = s.saveCredentialsRaw(creds)
+		}
+	}
+}
+
+func ensureIKEv2Observatory(cfg map[string]any) {
+	obsCfg, _ := cfg["observatory"].(map[string]any)
+	if obsCfg == nil {
+		cfg["observatory"] = map[string]any{
+			"subjectSelector":   []string{surfsharkIKEv2TagPrefix},
+			"probeURL":          "https://www.google.com/generate_204",
+			"probeInterval":     "15s",
+			"enableConcurrency": true,
+		}
+		return
+	}
+	var sels []string
+	found := false
+	if rawSel, ok := obsCfg["subjectSelector"].([]any); ok {
+		for _, v := range rawSel {
+			if sv, ok := v.(string); ok {
+				sels = append(sels, sv)
+				if sv == surfsharkIKEv2TagPrefix {
+					found = true
+				}
+			}
+		}
+	}
+	if !found {
+		obsCfg["subjectSelector"] = append(sels, surfsharkIKEv2TagPrefix)
+	}
+}
+
+// SetupIKEv2Balancer configures a zero-disconnect leastPing balancer across multiple IKEv2 outbounds for selected inbounds.
+func (s *SurfsharkService) SetupIKEv2Balancer(req SurfsharkIKEv2BalancerRequest) (*SurfsharkIKEv2BalancerConfig, error) {
+	surfsharkIKEv2Mu.Lock()
+	defer surfsharkIKEv2Mu.Unlock()
+
+	creds, err := s.GetData()
+	if err != nil {
+		return nil, err
+	}
+	tpl, err := s.GetXrayConfigTemplate()
+	if err != nil {
+		return nil, err
+	}
+	var cfg map[string]any
+	if err := json.Unmarshal([]byte(tpl), &cfg); err != nil {
+		return nil, err
+	}
+	routing, _ := cfg["routing"].(map[string]any)
+	if routing == nil {
+		routing = map[string]any{"domainStrategy": "AsIs", "rules": []any{}}
+		cfg["routing"] = routing
+	}
+
+	// Remove previous ss-ikev2-auto balancer and rule.
+	if rawBal, ok := routing["balancers"].([]any); ok {
+		nextBal := make([]any, 0, len(rawBal))
+		for _, b := range rawBal {
+			if bm, ok := b.(map[string]any); ok && bm["tag"] == surfsharkIKEv2BalancerTag {
+				continue
+			}
+			nextBal = append(nextBal, b)
+		}
+		routing["balancers"] = nextBal
+	}
+	if rawRules, ok := routing["rules"].([]any); ok {
+		nextRules := make([]any, 0, len(rawRules))
+		for _, r := range rawRules {
+			if rm, ok := r.(map[string]any); ok {
+				if bt, _ := rm["balancerTag"].(string); bt == surfsharkIKEv2BalancerTag {
+					continue
+				}
+			}
+			nextRules = append(nextRules, r)
+		}
+		routing["rules"] = nextRules
+	}
+
+	if !req.Enabled {
+		creds.IKEv2.Balancer = SurfsharkIKEv2BalancerConfig{Enabled: false, UpdatedAt: time.Now().Unix()}
+		if updatedTpl, err := json.MarshalIndent(cfg, "", "  "); err == nil {
+			_ = s.SaveXrayConfigTemplate(string(updatedTpl))
+		}
+		_ = s.saveCredentialsRaw(creds)
+		xraySvc := &service.XrayService{}
+		if err := xraySvc.RestartXray(false); err != nil {
+			xraySvc.SetToNeedRestart()
+		}
+		return &creds.IKEv2.Balancer, nil
+	}
+
+	// Pick selected outbounds (or all non-YT IKEv2 tunnels).
+	var candidates []SurfsharkIKEv2Tunnel
+	wanted := make(map[string]bool)
+	for _, tg := range req.OutboundTags {
+		if strings.TrimSpace(tg) != "" {
+			wanted[strings.TrimSpace(tg)] = true
+		}
+	}
+	for _, t := range creds.IKEv2.Tunnels {
+		if strings.HasPrefix(t.OutboundTag, surfsharkIKEv2YTTagPrefix) {
+			continue
+		}
+		if len(wanted) > 0 && !wanted[t.OutboundTag] {
+			continue
+		}
+		candidates = append(candidates, t)
+	}
+	if len(candidates) == 0 {
+		return nil, common.NewError("please create at least one IKEv2 tunnel first")
+	}
+
+	sort.Slice(candidates, func(i, j int) bool {
+		if candidates[i].LastDownloadMbps != candidates[j].LastDownloadMbps {
+			return candidates[i].LastDownloadMbps > candidates[j].LastDownloadMbps
+		}
+		pi, pj := candidates[i].LastPingMs, candidates[j].LastPingMs
+		if pi == 0 {
+			pi = 9999
+		}
+		if pj == 0 {
+			pj = 9999
+		}
+		return pi < pj
+	})
+
+	selectedTags := make([]string, 0, len(candidates))
+	for _, c := range candidates {
+		selectedTags = append(selectedTags, c.OutboundTag)
+	}
+	fastestTag := selectedTags[0]
+	inboundTags := resolveInboundTagsByIDs(req.TargetInboundIDs)
+
+	rawBal, _ := routing["balancers"].([]any)
+	rawBal = append(rawBal, map[string]any{
+		"tag":         surfsharkIKEv2BalancerTag,
+		"selector":    selectedTags,
+		"strategy":    map[string]any{"type": "leastPing"},
+		"fallbackTag": fastestTag,
+	})
+	routing["balancers"] = rawBal
+	ensureIKEv2Observatory(cfg)
+
+	rawRules, _ := routing["rules"].([]any)
+	if len(inboundTags) > 0 {
+		balRule := map[string]any{
+			"type":        "field",
+			"inboundTag":  inboundTags,
+			"balancerTag": surfsharkIKEv2BalancerTag,
+		}
+		routing["rules"] = append([]any{balRule}, rawRules...)
+	}
+
+	updatedTpl, err := json.MarshalIndent(cfg, "", "  ")
+	if err != nil {
+		return nil, err
+	}
+	if err := s.SaveXrayConfigTemplate(string(updatedTpl)); err != nil {
+		return nil, err
+	}
+
+	creds.IKEv2.Balancer = SurfsharkIKEv2BalancerConfig{
+		Enabled:              true,
+		TargetInboundIDs:     req.TargetInboundIDs,
+		InboundTags:          inboundTags,
+		OutboundTags:         selectedTags,
+		AutoSpeedIntervalMin: req.AutoSpeedIntervalMin,
+		ActiveFastestTag:     fastestTag,
+		UpdatedAt:            time.Now().Unix(),
+	}
+	_ = s.saveCredentialsRaw(creds)
+
+	xraySvc := &service.XrayService{}
+	if err := xraySvc.RestartXray(false); err != nil {
+		xraySvc.SetToNeedRestart()
+	}
+	return &creds.IKEv2.Balancer, nil
+}
+
+func probeIKEv2LocationLocked(creds *SurfsharkCredentials, connName, countryCode, location string) *SurfsharkIKEv2TestResult {
+	res := &SurfsharkIKEv2TestResult{
+		ConnectionName: connName,
+		CountryCode:    countryCode,
+		Location:       location,
+	}
+	if runtime.GOOS != "linux" {
+		res.Connected = true
+		return res
+	}
+	probe := SurfsharkIKEv2Tunnel{
+		ID:             "probe",
+		OutboundTag:    "ss-ikev2-probe",
+		ConnectionName: connName,
+		CountryCode:    countryCode,
+		Location:       location,
+		IfID:           99,
+		InterfaceName:  "xfrm99",
+		TableID:        199,
+		RulePriority:   299,
+	}
+	defer tearDownIKEv2Linux(probe)
+	if err := bringUpIKEv2Linux(&probe, creds.IKEv2); err != nil {
+		res.Message = err.Error()
+		return res
+	}
+	res.Connected = true
+	res.ExitIP = probe.ExitIP
+	if tOut, tErr := exec.Command("curl", "-4", "--interface", probe.InterfaceName, "-o", "/dev/null", "-s", "-w", "%{time_total}", "--max-time", "6", "https://www.google.com/generate_204").Output(); tErr == nil {
+		if sec, pErr := strconv.ParseFloat(strings.TrimSpace(string(tOut)), 64); pErr == nil && sec > 0 {
+			res.LatencyMs = int64(sec*1000 + 0.5)
+		}
+	}
+	if spOut, spErr := exec.Command("curl", "-4", "--interface", probe.InterfaceName, "-o", "/dev/null", "-s", "-w", "%{speed_download}", "--max-time", "10", "https://speed.cloudflare.com/__down?bytes=2097152").Output(); spErr == nil {
+		if bps, pErr := strconv.ParseFloat(strings.TrimSpace(string(spOut)), 64); pErr == nil && bps > 0 {
+			res.DownloadMbps = float64(int((bps*8/1_000_000)*100)) / 100
+		}
+	}
+	if res.LatencyMs == 0 && res.DownloadMbps == 0 {
+		res.Connected = false
+	}
+	return res
+}
+
+// SetupIKEv2YouTubeAdFree auto-picks the fastest ad-free YouTube IKEv2 location and routes a dedicated inbound or geosite:youtube to it.
+func (s *SurfsharkService) SetupIKEv2YouTubeAdFree(req SurfsharkIKEv2YouTubeRequest) (*SurfsharkIKEv2YouTubeConfig, error) {
+	surfsharkIKEv2Mu.Lock()
+	defer surfsharkIKEv2Mu.Unlock()
+
+	creds, err := s.GetData()
+	if err != nil {
+		return nil, err
+	}
+	tpl, err := s.GetXrayConfigTemplate()
+	if err != nil {
+		return nil, err
+	}
+	var cfg map[string]any
+	if err := json.Unmarshal([]byte(tpl), &cfg); err != nil {
+		return nil, err
+	}
+
+	// Clean previous ss-ikev2-yt-* tunnels, outbounds & rules.
+	var keptTunnels []SurfsharkIKEv2Tunnel
+	for _, t := range creds.IKEv2.Tunnels {
+		if strings.HasPrefix(t.OutboundTag, surfsharkIKEv2YTTagPrefix) {
+			tearDownIKEv2Linux(t)
+			continue
+		}
+		keptTunnels = append(keptTunnels, t)
+	}
+	creds.IKEv2.Tunnels = keptTunnels
+
+	if rawObs, ok := cfg["outbounds"].([]any); ok {
+		nextObs := make([]any, 0, len(rawObs))
+		for _, o := range rawObs {
+			if m, ok := o.(map[string]any); ok {
+				if tg, _ := m["tag"].(string); strings.HasPrefix(tg, surfsharkIKEv2YTTagPrefix) {
+					continue
+				}
+			}
+			nextObs = append(nextObs, o)
+		}
+		cfg["outbounds"] = nextObs
+	}
+	routing, _ := cfg["routing"].(map[string]any)
+	if routing == nil {
+		routing = map[string]any{"domainStrategy": "AsIs", "rules": []any{}}
+		cfg["routing"] = routing
+	}
+	if rawRules, ok := routing["rules"].([]any); ok {
+		nextRules := make([]any, 0, len(rawRules))
+		for _, r := range rawRules {
+			if rm, ok := r.(map[string]any); ok {
+				if ot, _ := rm["outboundTag"].(string); strings.HasPrefix(ot, surfsharkIKEv2YTTagPrefix) {
+					continue
+				}
+			}
+			nextRules = append(nextRules, r)
+		}
+		routing["rules"] = nextRules
+	}
+
+	if !req.Enabled {
+		creds.IKEv2.YouTubeAdFree = SurfsharkIKEv2YouTubeConfig{Enabled: false, UpdatedAt: time.Now().Unix()}
+		if updatedTpl, err := json.MarshalIndent(cfg, "", "  "); err == nil {
+			_ = s.SaveXrayConfigTemplate(string(updatedTpl))
+		}
+		_ = s.saveCredentialsRaw(creds)
+		xraySvc := &service.XrayService{}
+		if err := xraySvc.RestartXray(false); err != nil {
+			xraySvc.SetToNeedRestart()
+		}
+		return &creds.IKEv2.YouTubeAdFree, nil
+	}
+
+	if strings.TrimSpace(creds.IKEv2.Username) == "" || strings.TrimSpace(creds.IKEv2.Password) == "" {
+		return nil, common.NewError("please save Surfshark IKEv2 username and password first")
+	}
+
+	mode := req.Mode
+	if mode != "inbound" && mode != "split" {
+		mode = "inbound"
+	}
+
+	adFreeCandidates := []struct {
+		Host string
+		Code string
+		Loc  string
+	}{
+		{"al-tia.prod.surfshark.com", "AL", "Tirana"},
+		{"md-chi.prod.surfshark.com", "MD", "Chisinau"},
+		{"ba-sjj.prod.surfshark.com", "BA", "Sarajevo"},
+		{"am-evn.prod.surfshark.com", "AM", "Yerevan"},
+	}
+
+	chosenHost := strings.TrimSpace(req.ConnectionName)
+	chosenCode := ""
+	chosenLoc := chosenHost
+	var bestPing int64
+	var bestMbps float64
+
+	if chosenHost == "" {
+		for _, c := range adFreeCandidates {
+			pr := probeIKEv2LocationLocked(creds, c.Host, c.Code, c.Loc)
+			if !pr.Connected {
+				continue
+			}
+			if chosenHost == "" || pr.DownloadMbps > bestMbps || (pr.DownloadMbps == bestMbps && pr.LatencyMs < bestPing) {
+				chosenHost = c.Host
+				chosenCode = c.Code
+				chosenLoc = c.Loc
+				bestPing = pr.LatencyMs
+				bestMbps = pr.DownloadMbps
+			}
+		}
+		if chosenHost == "" {
+			chosenHost = "al-tia.prod.surfshark.com"
+			chosenCode = "AL"
+			chosenLoc = "Tirana"
+		}
+	} else {
+		for _, c := range adFreeCandidates {
+			if c.Host == chosenHost {
+				chosenCode = c.Code
+				chosenLoc = c.Loc
+				break
+			}
+		}
+	}
+
+	slug := sanitizeIKEv2Slug(chosenHost)
+	ifID := NextAvailableIKEv2IfID(creds.IKEv2.Tunnels)
+	ytTag := surfsharkIKEv2YTTagPrefix + slug
+	inboundTags := resolveInboundTagsByIDs(req.TargetInboundIDs)
+
+	ytTunnel := SurfsharkIKEv2Tunnel{
+		ID:               "yt-" + slug,
+		OutboundTag:      ytTag,
+		ConnectionName:   chosenHost,
+		CountryCode:      chosenCode,
+		Location:         chosenLoc,
+		IfID:             ifID,
+		InterfaceName:    fmt.Sprintf("xfrm%d", ifID),
+		TableID:          surfsharkIKEv2TableOffset + ifID,
+		RulePriority:     surfsharkIKEv2RuleOffset + ifID,
+		LastPingMs:       bestPing,
+		LastDownloadMbps: bestMbps,
+		TargetInboundID:  req.TargetInboundIDs,
+		InboundTags:      inboundTags,
+		UpdatedAt:        time.Now().Unix(),
+	}
+
+	if err := bringUpIKEv2Linux(&ytTunnel, creds.IKEv2); err != nil {
+		return nil, err
+	}
+	creds.IKEv2.Tunnels = append(creds.IKEv2.Tunnels, ytTunnel)
+
+	rawObs, _ := cfg["outbounds"].([]any)
+	rawObs = append(rawObs, BuildIKEv2FreedomOutbound(ytTunnel))
+	cfg["outbounds"] = rawObs
+
+	rawRules, _ := routing["rules"].([]any)
+	var ytRule map[string]any
+	if mode == "inbound" && len(inboundTags) > 0 {
+		ytRule = map[string]any{
+			"type":        "field",
+			"inboundTag":  inboundTags,
+			"outboundTag": ytTag,
+		}
+	} else {
+		ytRule = map[string]any{
+			"type":        "field",
+			"domain":      []string{"geosite:youtube"},
+			"outboundTag": ytTag,
+		}
+		if len(inboundTags) > 0 {
+			ytRule["inboundTag"] = inboundTags
+		}
+	}
+	routing["rules"] = append([]any{ytRule}, rawRules...)
+
+	updatedTpl, err := json.MarshalIndent(cfg, "", "  ")
+	if err != nil {
+		return nil, err
+	}
+	if err := s.SaveXrayConfigTemplate(string(updatedTpl)); err != nil {
+		return nil, err
+	}
+
+	creds.IKEv2.YouTubeAdFree = SurfsharkIKEv2YouTubeConfig{
+		Enabled:          true,
+		Mode:             mode,
+		TargetInboundIDs: req.TargetInboundIDs,
+		InboundTags:      inboundTags,
+		OutboundTag:      ytTag,
+		ConnectionName:   chosenHost,
+		Location:         chosenLoc,
+		ExitIP:           ytTunnel.ExitIP,
+		PingMs:           bestPing,
+		DownloadMbps:     bestMbps,
+		UpdatedAt:        time.Now().Unix(),
+	}
+	_ = s.saveCredentialsRaw(creds)
+
+	xraySvc := &service.XrayService{}
+	if err := xraySvc.RestartXray(false); err != nil {
+		xraySvc.SetToNeedRestart()
+	}
+	return &creds.IKEv2.YouTubeAdFree, nil
 }

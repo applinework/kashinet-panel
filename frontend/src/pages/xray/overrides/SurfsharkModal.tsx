@@ -249,12 +249,39 @@ interface SurfsharkIKEv2Tunnel {
   updatedAt?: number;
 }
 
+interface SurfsharkIKEv2BalancerConfig {
+  enabled: boolean;
+  targetInboundIds?: number[];
+  inboundTags?: string[];
+  outboundTags?: string[];
+  autoSpeedIntervalMin?: number;
+  activeFastestTag?: string;
+  lastSpeedCheckAt?: number;
+  updatedAt?: number;
+}
+
+interface SurfsharkIKEv2YouTubeConfig {
+  enabled: boolean;
+  mode?: 'inbound' | 'split';
+  targetInboundIds?: number[];
+  inboundTags?: string[];
+  outboundTag?: string;
+  connectionName?: string;
+  location?: string;
+  exitIp?: string;
+  pingMs?: number;
+  downloadMbps?: number;
+  updatedAt?: number;
+}
+
 interface SurfsharkIKEv2Config {
   username?: string;
   password?: string;
   customCaCert?: string;
   hasCustomCa?: boolean;
   tunnels?: SurfsharkIKEv2Tunnel[];
+  balancer?: SurfsharkIKEv2BalancerConfig;
+  youtubeAdFree?: SurfsharkIKEv2YouTubeConfig;
   updatedAt?: number;
 }
 
@@ -541,6 +568,14 @@ export default function SurfsharkModal({
   >([]);
   const ikev2ScanStopRef = useRef<boolean>(false);
   const [ikev2Saving, setIkev2Saving] = useState<boolean>(false);
+  const [ikev2BalInboundIds, setIkev2BalInboundIds] = useState<number[]>([]);
+  const [ikev2BalOutTags, setIkev2BalOutTags] = useState<string[]>([]);
+  const [ikev2BalInterval, setIkev2BalInterval] = useState<number>(60);
+  const [ikev2BalLoading, setIkev2BalLoading] = useState<boolean>(false);
+  const [ikev2YtMode, setIkev2YtMode] = useState<'inbound' | 'split'>('inbound');
+  const [ikev2YtInboundIds, setIkev2YtInboundIds] = useState<number[]>([]);
+  const [ikev2YtHost, setIkev2YtHost] = useState<string>('');
+  const [ikev2YtLoading, setIkev2YtLoading] = useState<boolean>(false);
   const [ikev2Adding, setIkev2Adding] = useState<boolean>(false);
   const [ikev2BusyTag, setIkev2BusyTag] = useState<string>('');
 
@@ -1429,6 +1464,73 @@ export default function SurfsharkModal({
     } finally {
       setIkev2ScanProgress('');
       setIkev2ScanRunning(false);
+    }
+  };
+
+  const handleSetupIkev2Balancer = async (enabled: boolean) => {
+    setIkev2BalLoading(true);
+    try {
+      const res = await HttpUtil.post(
+        '/panel/api/xray/surfshark/setupIkev2Balancer',
+        {
+          enabled,
+          targetInboundIds: ikev2BalInboundIds,
+          outboundTags: ikev2BalOutTags,
+          autoSpeedIntervalMin: ikev2BalInterval,
+        },
+        JSON_OPTS,
+      );
+      if (res?.success) {
+        messageApi.success(
+          isFa
+            ? enabled
+              ? 'بالانسر هوشمند IKEv2 (بدون قطعی) فعال شد ✅'
+              : 'بالانسر IKEv2 غیرفعال شد'
+            : enabled
+              ? 'IKEv2 smart balancer enabled'
+              : 'IKEv2 balancer disabled',
+        );
+        await loadAccount();
+        onRefreshXrayData?.();
+      } else {
+        messageApi.error(res?.msg || 'Failed to configure IKEv2 balancer');
+      }
+    } finally {
+      setIkev2BalLoading(false);
+    }
+  };
+
+  const handleSetupIkev2YouTube = async (enabled: boolean) => {
+    setIkev2YtLoading(true);
+    try {
+      const res = await HttpUtil.post(
+        '/panel/api/xray/surfshark/setupIkev2YouTube',
+        {
+          enabled,
+          mode: ikev2YtMode,
+          targetInboundIds: ikev2YtInboundIds,
+          connectionName: ikev2YtHost,
+        },
+        JSON_OPTS,
+      );
+      if (res?.success && res.obj) {
+        const y = res.obj as SurfsharkIKEv2YouTubeConfig;
+        messageApi.success(
+          isFa
+            ? enabled
+              ? `یوتیوب بدون تبلیغ (IKEv2) فعال شد ✅ ${y.location || ''} ${y.exitIp ? `• ${y.exitIp}` : ''}`
+              : 'یوتیوب بدون تبلیغ IKEv2 غیرفعال شد'
+            : enabled
+              ? `Ad-Free YouTube IKEv2 active: ${y.location || y.outboundTag}`
+              : 'Ad-Free YouTube IKEv2 disabled',
+        );
+        await loadAccount();
+        onRefreshXrayData?.();
+      } else {
+        messageApi.error(res?.msg || 'Failed to configure Ad-Free YouTube IKEv2');
+      }
+    } finally {
+      setIkev2YtLoading(false);
     }
   };
 
@@ -3290,6 +3392,166 @@ export default function SurfsharkModal({
                     },
                   ]}
                 />
+
+                <Card
+                  size="small"
+                  title={isFa ? '۳. بالانسر هوشمند IKEv2 (تغییر خودکار بدون قطعی)' : '3. IKEv2 Smart Balancer (Zero-Disconnect)'}
+                  extra={
+                    data?.ikev2?.balancer?.enabled ? (
+                      <Tag color="green">
+                        {isFa
+                          ? `فعال • سریع‌ترین: ${data.ikev2.balancer.activeFastestTag || '-'}`
+                          : `Active • ${data.ikev2.balancer.activeFastestTag || '-'}`}
+                      </Tag>
+                    ) : (
+                      <Tag>{isFa ? 'غیرفعال' : 'Off'}</Tag>
+                    )
+                  }
+                >
+                  <Row gutter={[10, 8]} align="middle">
+                    <Col xs={24} md={8}>
+                      <Select
+                        mode="multiple"
+                        allowClear
+                        size="small"
+                        style={{ width: '100%' }}
+                        value={ikev2BalInboundIds}
+                        onChange={setIkev2BalInboundIds}
+                        placeholder={isFa ? 'انتخاب اینباندها' : 'Select inbounds'}
+                        options={inbounds.map((ib) => ({
+                          value: ib.id,
+                          label: `${ib.remark || ib.tag} (:${ib.port || ''})`,
+                        }))}
+                      />
+                    </Col>
+                    <Col xs={24} md={8}>
+                      <Select
+                        mode="multiple"
+                        allowClear
+                        size="small"
+                        style={{ width: '100%' }}
+                        value={ikev2BalOutTags}
+                        onChange={setIkev2BalOutTags}
+                        placeholder={isFa ? 'اوت‌باندها (خالی = همه IKEv2)' : 'Outbounds (empty = all IKEv2)'}
+                        options={(data?.ikev2?.tunnels || [])
+                          .filter((t) => !t.outboundTag.startsWith('ss-ikev2-yt-'))
+                          .map((t) => ({ value: t.outboundTag, label: t.outboundTag }))}
+                      />
+                    </Col>
+                    <Col xs={12} md={4}>
+                      <Select
+                        size="small"
+                        style={{ width: '100%' }}
+                        value={ikev2BalInterval}
+                        onChange={setIkev2BalInterval}
+                        options={[
+                          { value: 0, label: isFa ? 'بررسی: دستی' : 'Check: Manual' },
+                          { value: 30, label: isFa ? 'هر ۳۰ دقیقه' : 'Every 30m' },
+                          { value: 60, label: isFa ? 'هر ۱ ساعت' : 'Every 1h' },
+                          { value: 180, label: isFa ? 'هر ۳ ساعت' : 'Every 3h' },
+                        ]}
+                      />
+                    </Col>
+                    <Col xs={12} md={4}>
+                      <Space size={4}>
+                        <Button
+                          size="small"
+                          type="primary"
+                          loading={ikev2BalLoading}
+                          onClick={() => void handleSetupIkev2Balancer(true)}
+                        >
+                          {isFa ? 'فعال' : 'Enable'}
+                        </Button>
+                        {data?.ikev2?.balancer?.enabled && (
+                          <Button
+                            size="small"
+                            danger
+                            loading={ikev2BalLoading}
+                            onClick={() => void handleSetupIkev2Balancer(false)}
+                          >
+                            {isFa ? 'خاموش' : 'Off'}
+                          </Button>
+                        )}
+                      </Space>
+                    </Col>
+                  </Row>
+                </Card>
+
+                <Card
+                  size="small"
+                  title={isFa ? '۴. یوتیوب بدون تبلیغ (IKEv2 خودکار)' : '4. Ad-Free YouTube (IKEv2 Auto)'}
+                  extra={
+                    data?.ikev2?.youtubeAdFree?.enabled ? (
+                      <Tag color="green">
+                        {`${data.ikev2.youtubeAdFree.location || 'YT'} ${data.ikev2.youtubeAdFree.exitIp ? `• ${data.ikev2.youtubeAdFree.exitIp}` : ''}`}
+                      </Tag>
+                    ) : (
+                      <Tag>{isFa ? 'غیرفعال' : 'Off'}</Tag>
+                    )
+                  }
+                >
+                  <Row gutter={[10, 8]} align="middle">
+                    <Col xs={24} md={7}>
+                      <Radio.Group size="small" value={ikev2YtMode} onChange={(e) => setIkev2YtMode(e.target.value)}>
+                        <Radio.Button value="inbound">{isFa ? 'اینباند مجزا' : 'Dedicated Inbound'}</Radio.Button>
+                        <Radio.Button value="split">{isFa ? 'فقط یوتیوب' : 'geosite:youtube'}</Radio.Button>
+                      </Radio.Group>
+                    </Col>
+                    <Col xs={24} md={7}>
+                      <Select
+                        mode="multiple"
+                        allowClear
+                        size="small"
+                        style={{ width: '100%' }}
+                        value={ikev2YtInboundIds}
+                        onChange={setIkev2YtInboundIds}
+                        placeholder={isFa ? 'اینباند جدید / هدف' : 'Target inbound(s)'}
+                        options={inbounds.map((ib) => ({
+                          value: ib.id,
+                          label: `${ib.remark || ib.tag} (:${ib.port || ''})`,
+                        }))}
+                      />
+                    </Col>
+                    <Col xs={24} md={6}>
+                      <Select
+                        allowClear
+                        size="small"
+                        style={{ width: '100%' }}
+                        value={ikev2YtHost || undefined}
+                        onChange={(v) => setIkev2YtHost(v || '')}
+                        placeholder={isFa ? 'خودکار سریع‌ترین (AL/MD/BA/AM)' : 'Auto fastest (AL/MD/BA/AM)'}
+                        options={[
+                          { value: 'al-tia.prod.surfshark.com', label: '🇦🇱 Albania - Tirana' },
+                          { value: 'md-chi.prod.surfshark.com', label: '🇲🇩 Moldova - Chisinau' },
+                          { value: 'ba-sjj.prod.surfshark.com', label: '🇧🇦 Bosnia - Sarajevo' },
+                          { value: 'am-evn.prod.surfshark.com', label: '🇦🇲 Armenia - Yerevan' },
+                        ]}
+                      />
+                    </Col>
+                    <Col xs={24} md={4}>
+                      <Space size={4}>
+                        <Button
+                          size="small"
+                          type="primary"
+                          loading={ikev2YtLoading}
+                          onClick={() => void handleSetupIkev2YouTube(true)}
+                        >
+                          {isFa ? 'فعال' : 'Enable'}
+                        </Button>
+                        {data?.ikev2?.youtubeAdFree?.enabled && (
+                          <Button
+                            size="small"
+                            danger
+                            loading={ikev2YtLoading}
+                            onClick={() => void handleSetupIkev2YouTube(false)}
+                          >
+                            {isFa ? 'خاموش' : 'Off'}
+                          </Button>
+                        )}
+                      </Space>
+                    </Col>
+                  </Row>
+                </Card>
               </Space>
             ),
           },
