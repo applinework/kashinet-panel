@@ -158,6 +158,7 @@
                 android:paddingVertical="10dp">
 
                 <TextView
+                    android:id="@+id/secManagement"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:paddingHorizontal="10dp"
@@ -175,6 +176,7 @@
                 <TextView android:id="@+id/navGroups" android:layout_width="match_parent" android:layout_height="42dp" android:gravity="center_vertical" android:paddingHorizontal="12dp" android:text="▦   Groups" android:textColor="#E2E8F0" android:textSize="14sp" />
 
                 <TextView
+                    android:id="@+id/secReseller"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:paddingHorizontal="10dp"
@@ -190,6 +192,7 @@
                 <TextView android:id="@+id/navRoles" android:layout_width="match_parent" android:layout_height="42dp" android:gravity="center_vertical" android:paddingHorizontal="12dp" android:text="⚷   Admin Roles" android:textColor="#E2E8F0" android:textSize="14sp" />
 
                 <TextView
+                    android:id="@+id/secNetwork"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:paddingHorizontal="10dp"
@@ -233,7 +236,7 @@
             android:layout_width="match_parent"
             android:layout_height="38dp"
             android:gravity="center"
-            android:text="KashiNet Control App v1.1.0"
+            android:text="KashiNet Control App v1.2.0"
             android:textColor="#475569"
             android:textSize="11sp" />
     </LinearLayout>
