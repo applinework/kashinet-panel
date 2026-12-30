@@ -156,15 +156,29 @@ class MainActivity : AppCompatActivity() {
 
             override fun onPageFinished(view: WebView?, url: String?) {
                 swipeRefresh.isRefreshing = false
-                val isLocal = url?.startsWith("file://") == true
-                topBar.visibility = if (isLocal) View.GONE else View.VISIBLE
-                topDivider.visibility = if (isLocal) View.GONE else View.VISIBLE
-                drawerLayout.setDrawerLockMode(
-                    if (isLocal) DrawerLayout.LOCK_MODE_LOCKED_CLOSED else DrawerLayout.LOCK_MODE_UNLOCKED,
-                )
-                if (!isLocal && view != null) {
+                val current = url ?: ""
+                val isLocal = current.startsWith("file://")
+                if (isLocal || isLoginUrl(current)) {
+                    setPanelChromeVisible(false)
+                    return
+                }
+                if (view != null) {
                     injectMobileFitCss(view)
-                    highlightActiveNav(url ?: "")
+                    highlightActiveNav(current)
+                    fetchAdminRolePermissions(view)
+                }
+            }
+
+            override fun doUpdateVisitedHistory(view: WebView?, url: String?, isReload: Boolean) {
+                super.doUpdateVisitedHistory(view, url, isReload)
+                val current = url ?: ""
+                if (current.startsWith("file://") || isLoginUrl(current)) {
+                    setPanelChromeVisible(false)
+                    return
+                }
+                if (view != null) {
+                    injectMobileFitCss(view)
+                    highlightActiveNav(current)
                     fetchAdminRolePermissions(view)
                 }
             }
@@ -294,7 +308,7 @@ class MainActivity : AppCompatActivity() {
               }
               st.textContent = [
                 'html, body { max-width: 100vw !important; overflow-x: hidden !important; -webkit-text-size-adjust: 100% !important; }',
-                '.aura-sidebar, .aura-mobile-bar, .aura-bottom-dock, .ant-layout-sider { display: none !important; }',
+                '.ant-sidebar, .aura-nav-host, .aura-bottom-dock-wrap, .aura-bottom-dock, .aura-sidebar, .aura-mobile-bar, .ant-layout-sider { display: none !important; }',
                 '.orb-main-col, .orb-outlet-wrap, .ant-layout-content { width: 100% !important; max-width: 100vw !important; margin: 0 !important; padding-bottom: 18px !important; }',
                 '.orb-topbar { margin: 8px 8px 4px 8px !important; padding: 0 12px !important; height: 48px !important; }',
                 '.ant-table-wrapper, .overflow-x-auto { max-width: 100% !important; overflow-x: auto !important; -webkit-overflow-scrolling: touch !important; }',
@@ -305,6 +319,22 @@ class MainActivity : AppCompatActivity() {
         view.evaluateJavascript(js, null)
     }
 
+    private fun isLoginUrl(url: String?): Boolean {
+        val path = Uri.parse(url ?: "").path?.lowercase() ?: return false
+        return path.contains("/login")
+    }
+
+    private fun setPanelChromeVisible(visible: Boolean) {
+        topBar.visibility = if (visible) View.VISIBLE else View.GONE
+        topDivider.visibility = if (visible) View.VISIBLE else View.GONE
+        if (!visible && drawerLayout.isDrawerOpen(GravityCompat.START)) {
+            drawerLayout.closeDrawer(GravityCompat.START)
+        }
+        drawerLayout.setDrawerLockMode(
+            if (visible) DrawerLayout.LOCK_MODE_UNLOCKED else DrawerLayout.LOCK_MODE_LOCKED_CLOSED,
+        )
+    }
+
     private fun fetchAdminRolePermissions(view: WebView) {
         val js = """
             (function() {
@@ -312,13 +342,17 @@ class MainActivity : AppCompatActivity() {
                 var base = window.X_UI_BASE_PATH || '/';
                 if (!base.endsWith('/')) base += '/';
                 fetch(base + 'panel/api/admins/current', { credentials: 'include' })
-                  .then(function(r) { return r.text(); })
+                  .then(function(r) { return r.ok ? r.text() : ''; })
                   .then(function(txt) {
                     if (window.KashiNetNative && window.KashiNetNative.syncAdminRole) {
-                      window.KashiNetNative.syncAdminRole(txt);
+                      window.KashiNetNative.syncAdminRole(txt || '');
                     }
                   })
-                  .catch(function() {});
+                  .catch(function() {
+                    if (window.KashiNetNative && window.KashiNetNative.syncAdminRole) {
+                      window.KashiNetNative.syncAdminRole('');
+                    }
+                  });
               } catch (e) {}
             })();
         """.trimIndent()
@@ -336,10 +370,22 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun applyRolePermissions(rawJson: String) {
+        if (rawJson.isBlank() || isLoginUrl(webView.url)) {
+            setPanelChromeVisible(false)
+            return
+        }
         try {
             val root = JSONObject(rawJson)
-            if (!root.optBoolean("success", false)) return
-            val obj = root.optJSONObject("obj") ?: return
+            if (!root.optBoolean("success", false)) {
+                setPanelChromeVisible(false)
+                return
+            }
+            val obj = root.optJSONObject("obj")
+            if (obj == null) {
+                setPanelChromeVisible(false)
+                return
+            }
+            setPanelChromeVisible(true)
             val role = obj.optJSONObject("role")
             val isOwner = role?.optBoolean("is_owner", false) == true ||
                 role?.optBoolean("ownerRole", false) == true ||
@@ -384,7 +430,7 @@ class MainActivity : AppCompatActivity() {
                 findViewById<TextView>(secId).visibility = if (hasItems) View.VISIBLE else View.GONE
             }
         } catch (_: Exception) {
-            // Keep current drawer state if unauthenticated (e.g., on login page).
+            setPanelChromeVisible(false)
         }
     }
 
