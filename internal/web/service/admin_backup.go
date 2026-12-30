@@ -186,7 +186,7 @@ func pruneAdminBackupDB(tmpDB *gorm.DB, targetUser *model.User, role *model.Admi
 			return err
 		}
 		if len(clientIDs) > 0 {
-			if err := tx.Table("clients").Updates(map[string]any{
+			if err := tx.Table("clients").Where("id IN ?", clientIDs).Updates(map[string]any{
 				"owner_admin_id":             targetUser.Id,
 				"created_by_admin_id":        targetUser.Id,
 				"disabled_by_owner_admin_id": 0,
@@ -300,7 +300,7 @@ func pruneAdminBackupDB(tmpDB *gorm.DB, targetUser *model.User, role *model.Admi
 		}
 
 		if tx.Migrator().HasTable("settings") {
-			if err := tx.Table("settings").Where("key IN ?", sensitiveBackupSettingKeys).Delete(nil).Error; err != nil {
+			if err := tx.Exec("DELETE FROM settings WHERE key IN ?", sensitiveBackupSettingKeys).Error; err != nil {
 				return err
 			}
 		}

@@ -123,7 +123,7 @@ export default function PanelLayout() {
         if (!res?.success || !res.obj) return;
         if (res.obj.canDownloadBackup || res.obj.can_download_backup) {
           setBackupStatus('approved');
-          message.success('درخواست بکاپ شما تایید شد! اکنون می‌توانید دانلود کنید.');
+          message.success('Your backup request was approved! You can download it now.');
         } else {
           const st = res.obj.backupRequestStatus || res.obj.backup_request_status || '';
           if (st === 'rejected') setBackupStatus('rejected');
@@ -162,7 +162,7 @@ export default function PanelLayout() {
       return;
     }
     if (backupStatus === 'pending') {
-      message.info('درخواست بکاپ شما در انتظار تایید ادمین است.');
+      message.info('Your backup request is pending admin approval.');
       return;
     }
     setBackupRequesting(true);
@@ -178,7 +178,7 @@ export default function PanelLayout() {
         if (nextStatus === 'approved') {
           window.location.href = `${window.X_UI_BASE_PATH || ''}panel/api/admins/backup`;
         } else {
-          message.success('درخواست بکاپ برای ادمین ارسال شد و در انتظار تایید است.');
+          message.success('Backup request sent to admin for approval.');
         }
       } else {
         message.error(res?.msg || 'Failed to send backup request');
@@ -204,9 +204,9 @@ export default function PanelLayout() {
             return next;
           });
           if (enabled) {
-            message.success(`دانلود بکاپ برای «${reqAdmin.username}» تایید شد.`);
+            message.success(`Backup download approved for "${reqAdmin.username}".`);
           } else {
-            message.info(`درخواست بکاپ «${reqAdmin.username}» رد شد.`);
+            message.info(`Backup request rejected for "${reqAdmin.username}".`);
           }
         } else {
           message.error(res?.msg || 'Failed to update backup permission');
@@ -327,13 +327,13 @@ export default function PanelLayout() {
         {wiping && <div className="orb-theme-wipe" aria-hidden="true" />}
         <Modal
           open={backupRequestsModalOpen}
-          title="درخواست‌های بکاپ نمایندگان / Reseller DB Backup Requests"
+          title="Reseller DB Backup Requests"
           onCancel={() => setBackupRequestsModalOpen(false)}
           footer={null}
           destroyOnHidden
         >
           <Typography.Paragraph type="secondary" style={{ marginTop: 0 }}>
-            نمایندگان زیر درخواست دانلود بکاپ دیتابیس اختصاصی کاربران خود را ثبت کرده‌اند. با تایید شما، تیک مجوز برای آن‌ها فعال شده و می‌توانند فایل را دانلود کنند.
+            The following resellers requested an isolated database backup of their clients. Approve to enable download for them, or reject the request.
           </Typography.Paragraph>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
             {pendingBackupRequests.map((req) => (
@@ -368,7 +368,7 @@ export default function PanelLayout() {
                     loading={backupActionLoadingId === req.id}
                     onClick={() => handleBackupDecision(req, false)}
                   >
-                    رد
+                    Reject
                   </Button>
                   <Button
                     type="primary"
@@ -377,7 +377,7 @@ export default function PanelLayout() {
                     loading={backupActionLoadingId === req.id}
                     onClick={() => handleBackupDecision(req, true)}
                   >
-                    تایید
+                    Approve
                   </Button>
                 </Space>
               </div>
