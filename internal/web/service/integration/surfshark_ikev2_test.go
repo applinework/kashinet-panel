@@ -56,8 +56,8 @@ func TestBuildIKEv2FreedomOutboundAndSwanctlConf(t *testing.T) {
 		t.Fatalf("expected sockopt.interface=xfrm42, got %#v", sock["interface"])
 	}
 
-	conf := RenderSurfsharkIKEv2SwanctlConf(tunnel, "user123", `pass"word`)
-	for _, want := range []string{"if_id_in = 42", "if_id_out = 42", "eap_id = user123", "remote_addrs = de-fra.prod.surfshark.com", `secret = "pass\"word"`} {
+	conf := RenderSurfsharkIKEv2SwanctlConf(tunnel, "user123", `pass"word`, "172.239.252.207")
+	for _, want := range []string{"local_addrs = 172.239.252.207", "mobike = no", "if_id_in = 42", "if_id_out = 42", "eap_id = user123", "remote_addrs = de-fra.prod.surfshark.com", `secret = "pass\"word"`} {
 		if !strings.Contains(conf, want) {
 			t.Fatalf("expected swanctl conf to contain %q, got:\n%s", want, conf)
 		}

@@ -230,14 +230,19 @@ func BuildIKEv2FreedomOutbound(t SurfsharkIKEv2Tunnel) map[string]any {
 }
 
 // RenderSurfsharkIKEv2SwanctlConf renders an isolated swanctl config for one Surfshark IKEv2 location.
-func RenderSurfsharkIKEv2SwanctlConf(t SurfsharkIKEv2Tunnel, username, password string) string {
+func RenderSurfsharkIKEv2SwanctlConf(t SurfsharkIKEv2Tunnel, username, password, localAddr string) string {
 	escapedPass := strings.ReplaceAll(password, `\`, `\\`)
 	escapedPass = strings.ReplaceAll(escapedPass, `"`, `\"`)
+	localLine := ""
+	if la := strings.TrimSpace(localAddr); la != "" {
+		localLine = fmt.Sprintf("    local_addrs = %s\n", la)
+	}
 	return fmt.Sprintf(`connections {
   kashinet-%s {
     version = 2
-    remote_addrs = %s
+%s    remote_addrs = %s
     vips = 0.0.0.0
+    mobike = no
     if_id_in = %d
     if_id_out = %d
     dpd_delay = 30s
@@ -268,7 +273,7 @@ secrets {
     secret = "%s"
   }
 }
-`, t.ID, t.ConnectionName, t.IfID, t.IfID, username, t.ConnectionName, t.ID, username, escapedPass)
+`, t.ID, localLine, t.ConnectionName, t.IfID, t.IfID, username, t.ConnectionName, t.ID, username, escapedPass)
 }
 
 func (s *SurfsharkService) saveCredentialsRaw(creds *SurfsharkCredentials) error {
@@ -321,6 +326,18 @@ func detectLinuxWANInterface() string {
 	return strings.TrimSpace(string(out))
 }
 
+func detectLinuxWANIP(wanDev string) string {
+	if wanDev != "" {
+		out, err := exec.Command("sh", "-c", fmt.Sprintf("ip -4 -o addr show dev %s scope global | awk '{split($4,a,\"/\"); if (a[1] !~ /^10\\./) {print a[1]; exit}}'", wanDev)).Output()
+		if err == nil {
+			if ip := strings.TrimSpace(string(out)); ip != "" {
+				return ip
+			}
+		}
+	}
+	return ""
+}
+
 func bringUpIKEv2Linux(t *SurfsharkIKEv2Tunnel, cfg SurfsharkIKEv2Config) error {
 	if runtime.GOOS != "linux" {
 		t.Status = "configured"
@@ -355,7 +372,8 @@ func bringUpIKEv2Linux(t *SurfsharkIKEv2Tunnel, cfg SurfsharkIKEv2Config) error 
 	_ = exec.Command("sysctl", "-w", "net.ipv4.conf.all.rp_filter=0", "net.ipv4.conf."+t.InterfaceName+".rp_filter=0").Run()
 
 	confPath := filepath.Join(surfsharkIKEv2ConfDir, "kashinet-"+t.ID+".conf")
-	confContent := RenderSurfsharkIKEv2SwanctlConf(*t, cfg.Username, cfg.Password)
+	wanIP := detectLinuxWANIP(wanDev)
+	confContent := RenderSurfsharkIKEv2SwanctlConf(*t, cfg.Username, cfg.Password, wanIP)
 	if err := os.WriteFile(confPath, []byte(confContent), 0o600); err != nil {
 		return err
 	}
