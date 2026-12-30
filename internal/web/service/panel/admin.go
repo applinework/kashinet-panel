@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"strings"
+	"time"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
@@ -52,6 +53,8 @@ type AdminView struct {
 	SubscriptionTemplatePath string `json:"subscriptionTemplatePath"`
 	Note                     string `json:"note"`
 	CanDownloadBackup        bool   `json:"canDownloadBackup"`
+	BackupRequestStatus      string `json:"backupRequestStatus"`
+	BackupRequestedAt        int64  `json:"backupRequestedAt"`
 	NotificationFilters      any    `json:"notificationFilters"`
 	PermissionOverrides      any    `json:"permissionOverrides"`
 	CreatedAt                int64  `json:"createdAt"`
@@ -124,6 +127,8 @@ func adminToView(user *model.User, role *model.AdminRole, totalUsers int64) *Adm
 		SubscriptionTemplatePath: user.SubscriptionTemplatePath,
 		Note:                     user.Note,
 		CanDownloadBackup:        user.CanDownloadBackup,
+		BackupRequestStatus:      user.BackupRequestStatus,
+		BackupRequestedAt:        user.BackupRequestedAt,
 		NotificationFilters:      decodeAdminJSON(user.NotificationFiltersJSON),
 		PermissionOverrides:      decodeAdminJSON(user.PermissionOverridesJSON),
 		CreatedAt:                user.CreatedAt,
@@ -618,7 +623,49 @@ func (s *AdminService) SetBackupPermission(id int, enabled bool) error {
 	if err := s.ensureAdminExists(db, id); err != nil {
 		return err
 	}
-	return db.Model(&model.User{}).Where("id = ?", id).Update("can_download_backup", enabled).Error
+	status := "rejected"
+	if enabled {
+		status = "approved"
+	}
+	return db.Model(&model.User{}).Where("id = ?", id).Updates(map[string]any{
+		"can_download_backup":   enabled,
+		"backup_request_status": status,
+	}).Error
+}
+
+func (s *AdminService) RequestBackup(id int) (string, error) {
+	if id <= 0 {
+		return "", common.NewError("invalid admin id")
+	}
+	db := database.GetDB()
+	var user model.User
+	if err := db.Where("id = ?", id).First(&user).Error; err != nil {
+		return "", err
+	}
+	if user.CanDownloadBackup {
+		return "approved", nil
+	}
+	if err := db.Model(&model.User{}).Where("id = ?", id).Updates(map[string]any{
+		"backup_request_status": "pending",
+		"backup_requested_at":   time.Now().UnixMilli(),
+	}).Error; err != nil {
+		return "", err
+	}
+	return "pending", nil
+}
+
+func (s *AdminService) ListPendingBackupRequests() ([]*AdminView, error) {
+	db := database.GetDB()
+	var users []model.User
+	if err := db.Where("backup_request_status = ?", "pending").Order("backup_requested_at DESC").Find(&users).Error; err != nil {
+		return nil, err
+	}
+	out := make([]*AdminView, 0, len(users))
+	for i := range users {
+		u := &users[i]
+		out = append(out, adminToView(u, nil, 0))
+	}
+	return out, nil
 }
 
 func (s *AdminService) DisableAllActiveUsers(id int) (int64, error) {

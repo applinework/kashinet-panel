@@ -45,13 +45,13 @@ export default function AdminsPage() {
   const [issuedBotToken, setIssuedBotToken] = useState<string>('')
   const [backupModalOpen, setBackupModalOpen] = useState(false)
   const [backupLoading, setBackupLoading] = useState(false)
-  const [backupAdmins, setBackupAdmins] = useState<{ id: number; username: string; roleSlug?: string; canDownloadBackup?: boolean }[]>([])
+  const [backupAdmins, setBackupAdmins] = useState<{ id: number; username: string; roleSlug?: string; canDownloadBackup?: boolean; backupRequestStatus?: string }[]>([])
   const [backupAdminId, setBackupAdminId] = useState<number | null>(null)
 
   const openBackupModal = async () => {
     setBackupModalOpen(true)
     try {
-      const res = await HttpUtil.get<{ id: number; username: string; roleSlug?: string; canDownloadBackup?: boolean }[]>(
+      const res = await HttpUtil.get<{ id: number; username: string; roleSlug?: string; canDownloadBackup?: boolean; backupRequestStatus?: string }[]>(
         '/panel/api/admins/list',
         undefined,
         { silent: true },
@@ -476,7 +476,7 @@ export default function AdminsPage() {
                 onChange={(v) => setBackupAdminId(v)}
                 options={backupAdmins.map((a) => ({
                   value: a.id,
-                  label: `${a.username} (#${a.id})${a.roleSlug === 'owner' ? ' • Owner' : a.canDownloadBackup ? ' • Approved' : ' • Locked'}`,
+                  label: `${a.username} (#${a.id})${a.roleSlug === 'owner' ? ' • Owner' : a.canDownloadBackup ? ' • Approved' : a.backupRequestStatus === 'pending' ? ' • Pending' : ' • Locked'}`,
                 }))}
               />
             </div>

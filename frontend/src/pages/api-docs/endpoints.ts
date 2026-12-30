@@ -640,6 +640,18 @@ export const sections: readonly Section[] = [
           'Approve or revoke a reseller admin\'s permission to download their own isolated database backup.',
       },
       {
+        method: 'POST',
+        path: '/panel/api/admins/backupRequest',
+        summary:
+          'Submit a pending database backup download request for the authenticated reseller admin.',
+      },
+      {
+        method: 'GET',
+        path: '/panel/api/admins/backupRequests',
+        summary:
+          'List all reseller admins with pending database backup download requests.',
+      },
+      {
         method: 'GET',
         path: '/panel/api/server/getMigration',
         summary:

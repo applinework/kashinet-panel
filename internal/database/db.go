@@ -246,9 +246,14 @@ func migrateResellerExtensionColumns() error {
 			}
 		}
 	}
-	if db.Migrator().HasTable(&model.User{}) && !db.Migrator().HasColumn(&model.User{}, "CanDownloadBackup") {
-		if err := db.Migrator().AddColumn(&model.User{}, "CanDownloadBackup"); err != nil {
-			return fmt.Errorf("add users.can_download_backup: %w", err)
+	if db.Migrator().HasTable(&model.User{}) {
+		for _, f := range []string{"CanDownloadBackup", "BackupRequestStatus", "BackupRequestedAt"} {
+			if db.Migrator().HasColumn(&model.User{}, f) {
+				continue
+			}
+			if err := db.Migrator().AddColumn(&model.User{}, f); err != nil {
+				return fmt.Errorf("add users.%s: %w", f, err)
+			}
 		}
 	}
 	return nil

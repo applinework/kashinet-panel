@@ -125,6 +125,10 @@ export interface AdminDetails {
   note?: string;
   can_download_backup?: boolean;
   canDownloadBackup?: boolean;
+  backup_request_status?: string;
+  backupRequestStatus?: string;
+  backup_requested_at?: number;
+  backupRequestedAt?: number;
   notification_enable?: unknown;
   permission_overrides?: RoleLimits;
   created_at?: string | number;
@@ -210,6 +214,10 @@ function normalizeAdmin(value: unknown): AdminDetails {
     note: toString(row.note),
     can_download_backup: Boolean(row.canDownloadBackup ?? row.can_download_backup),
     canDownloadBackup: Boolean(row.canDownloadBackup ?? row.can_download_backup),
+    backup_request_status: toString(row.backupRequestStatus ?? row.backup_request_status),
+    backupRequestStatus: toString(row.backupRequestStatus ?? row.backup_request_status),
+    backup_requested_at: toNumber(row.backupRequestedAt ?? row.backup_requested_at),
+    backupRequestedAt: toNumber(row.backupRequestedAt ?? row.backup_requested_at),
     notification_enable: row.notificationFilters ?? row.notification_enable,
     permission_overrides: asRecord(row.permissionOverrides ?? row.permission_overrides) as RoleLimits,
     created_at: row.createdAt === undefined ? toNumber(row.created_at) : toNumber(row.createdAt),

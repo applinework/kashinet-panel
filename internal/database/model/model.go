@@ -71,7 +71,9 @@ type User struct {
 	LowQuotaWarnedAt  int64   `json:"lowQuotaWarnedAt" gorm:"column:low_quota_warned_at;default:0"`
 	BrandLogoURL      string  `json:"brandLogoUrl" gorm:"column:brand_logo_url"`
 	BrandGuideURL     string  `json:"brandGuideUrl" gorm:"column:brand_guide_url"`
-	CanDownloadBackup bool    `json:"canDownloadBackup" gorm:"column:can_download_backup;default:false"`
+	CanDownloadBackup   bool   `json:"canDownloadBackup" gorm:"column:can_download_backup;default:false"`
+	BackupRequestStatus string `json:"backupRequestStatus" gorm:"column:backup_request_status;default:''"`
+	BackupRequestedAt   int64  `json:"backupRequestedAt" gorm:"column:backup_requested_at;default:0"`
 
 	CreatedAt int64 `json:"createdAt" gorm:"autoCreateTime:milli"`
 	UpdatedAt int64 `json:"updatedAt" gorm:"autoUpdateTime:milli"`

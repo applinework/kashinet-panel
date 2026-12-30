@@ -1,10 +1,14 @@
-﻿import { useCallback, useMemo, useState } from 'react';
-import { ConfigProvider, Dropdown, Layout } from 'antd';
+﻿import { useCallback, useEffect, useMemo, useState } from 'react';
+import { Button, ConfigProvider, Dropdown, Layout, Modal, Space, Tag, Typography, message } from 'antd';
 import type { MenuProps } from 'antd';
 import { Outlet, useLocation } from 'react-router';
 import {
   BellOutlined,
+  CheckCircleOutlined,
+  ClockCircleOutlined,
+  CloseCircleOutlined,
   DatabaseOutlined,
+  DownloadOutlined,
   GlobalOutlined,
   MoonOutlined,
   SunOutlined,
@@ -14,7 +18,7 @@ import { useWebSocketBridge } from '@/api/websocketBridge';
 import { usePageTitle } from '@/hooks/usePageTitle';
 import { pauseAnimationsUntilLeave, useTheme } from '@/hooks/useTheme';
 import { useAdmin } from '@/pg-ui/hooks/use-admin';
-import { LanguageManager } from '@/utils';
+import { HttpUtil, LanguageManager } from '@/utils';
 import AppSidebar from '@/layouts/AppSidebar';
 import './PanelLayout.css';
 
@@ -79,13 +83,141 @@ export default function PanelLayout() {
 
   const adminName = admin?.username || 'Admin';
   const adminInitial = adminName.charAt(0).toUpperCase();
-  const canDownloadMyBackup = Boolean(
-    admin?.canDownloadBackup ||
-      admin?.can_download_backup ||
-      admin?.role?.is_owner ||
+  const isOwnerAdmin = Boolean(
+    admin?.role?.is_owner ||
       admin?.role?.ownerRole ||
       admin?.role?.owner_role,
   );
+  const [backupStatus, setBackupStatus] = useState<'approved' | 'pending' | 'rejected' | ''>('');
+  const [backupRequesting, setBackupRequesting] = useState(false);
+  const [pendingBackupRequests, setPendingBackupRequests] = useState<
+    { id: number; username: string; backupRequestedAt?: number }[]
+  >([]);
+  const [backupRequestsModalOpen, setBackupRequestsModalOpen] = useState(false);
+  const [backupActionLoadingId, setBackupActionLoadingId] = useState<number | null>(null);
+
+  useEffect(() => {
+    if (!admin) return;
+    if (isOwnerAdmin || admin.canDownloadBackup || admin.can_download_backup) {
+      setBackupStatus('approved');
+      return;
+    }
+    const raw = String(admin.backupRequestStatus ?? admin.backup_request_status ?? '');
+    if (raw === 'pending' || raw === 'approved' || raw === 'rejected') {
+      setBackupStatus(raw);
+    } else {
+      setBackupStatus('');
+    }
+  }, [admin, isOwnerAdmin]);
+
+  useEffect(() => {
+    if (!admin || isOwnerAdmin || backupStatus !== 'pending') return;
+    const timer = window.setInterval(async () => {
+      try {
+        const res = await HttpUtil.get<{
+          canDownloadBackup?: boolean;
+          can_download_backup?: boolean;
+          backupRequestStatus?: string;
+          backup_request_status?: string;
+        }>('/panel/api/admins/current', undefined, { silent: true });
+        if (!res?.success || !res.obj) return;
+        if (res.obj.canDownloadBackup || res.obj.can_download_backup) {
+          setBackupStatus('approved');
+          message.success('درخواست بکاپ شما تایید شد! اکنون می‌توانید دانلود کنید.');
+        } else {
+          const st = res.obj.backupRequestStatus || res.obj.backup_request_status || '';
+          if (st === 'rejected') setBackupStatus('rejected');
+        }
+      } catch {
+        // ignore transient poll errors
+      }
+    }, 15000);
+    return () => window.clearInterval(timer);
+  }, [admin, isOwnerAdmin, backupStatus]);
+
+  useEffect(() => {
+    if (!isOwnerAdmin) return;
+    let active = true;
+    (async () => {
+      try {
+        const res = await HttpUtil.get<
+          { id: number; username: string; backupRequestedAt?: number }[]
+        >('/panel/api/admins/backupRequests', undefined, { silent: true });
+        if (active && res?.success && Array.isArray(res.obj) && res.obj.length > 0) {
+          setPendingBackupRequests(res.obj);
+          setBackupRequestsModalOpen(true);
+        }
+      } catch {
+        // ignore
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, [isOwnerAdmin]);
+
+  const handleResellerBackupClick = useCallback(async () => {
+    if (isOwnerAdmin || backupStatus === 'approved') {
+      window.location.href = `${window.X_UI_BASE_PATH || ''}panel/api/admins/backup`;
+      return;
+    }
+    if (backupStatus === 'pending') {
+      message.info('درخواست بکاپ شما در انتظار تایید ادمین است.');
+      return;
+    }
+    setBackupRequesting(true);
+    try {
+      const res = await HttpUtil.post<{ status?: string }>(
+        '/panel/api/admins/backupRequest',
+        {},
+        { headers: { 'Content-Type': 'application/json' }, silent: true },
+      );
+      if (res?.success) {
+        const nextStatus = res.obj?.status === 'approved' ? 'approved' : 'pending';
+        setBackupStatus(nextStatus);
+        if (nextStatus === 'approved') {
+          window.location.href = `${window.X_UI_BASE_PATH || ''}panel/api/admins/backup`;
+        } else {
+          message.success('درخواست بکاپ برای ادمین ارسال شد و در انتظار تایید است.');
+        }
+      } else {
+        message.error(res?.msg || 'Failed to send backup request');
+      }
+    } finally {
+      setBackupRequesting(false);
+    }
+  }, [isOwnerAdmin, backupStatus]);
+
+  const handleBackupDecision = useCallback(
+    async (reqAdmin: { id: number; username: string }, enabled: boolean) => {
+      setBackupActionLoadingId(reqAdmin.id);
+      try {
+        const res = await HttpUtil.post(
+          `/panel/api/admins/backupPermission/${reqAdmin.id}`,
+          { enabled },
+          { headers: { 'Content-Type': 'application/json' }, silent: true },
+        );
+        if (res?.success) {
+          setPendingBackupRequests((prev) => {
+            const next = prev.filter((item) => item.id !== reqAdmin.id);
+            if (next.length === 0) setBackupRequestsModalOpen(false);
+            return next;
+          });
+          if (enabled) {
+            message.success(`دانلود بکاپ برای «${reqAdmin.username}» تایید شد.`);
+          } else {
+            message.info(`درخواست بکاپ «${reqAdmin.username}» رد شد.`);
+          }
+        } else {
+          message.error(res?.msg || 'Failed to update backup permission');
+        }
+      } finally {
+        setBackupActionLoadingId(null);
+      }
+    },
+    [],
+  );
+
   const pageTitle = ROUTE_TITLES[pathname] || 'KashiNet';
 
   return (
@@ -112,17 +244,57 @@ export default function PanelLayout() {
             </div>
 
             <div className="orb-topbar-right">
-              {canDownloadMyBackup && (
+              {admin && (
                 <button
                   type="button"
                   className="orb-pill-btn"
-                  title="Download My DB Backup"
-                  onClick={() => {
-                    window.location.href = `${window.X_UI_BASE_PATH || ''}panel/api/admins/backup`;
-                  }}
+                  disabled={backupRequesting}
+                  title={
+                    isOwnerAdmin || backupStatus === 'approved'
+                      ? 'Download My DB Backup'
+                      : backupStatus === 'pending'
+                        ? 'Backup request pending admin approval'
+                        : 'Request DB Backup'
+                  }
+                  onClick={handleResellerBackupClick}
+                  style={
+                    !isOwnerAdmin && backupStatus === 'approved'
+                      ? { borderColor: '#22c55e', color: '#22c55e' }
+                      : !isOwnerAdmin && backupStatus === 'pending'
+                        ? { borderColor: '#f59e0b', color: '#f59e0b' }
+                        : undefined
+                  }
                 >
-                  <DatabaseOutlined className="orb-pill-icon" />
-                  <span>Backup</span>
+                  {isOwnerAdmin ? (
+                    <DatabaseOutlined className="orb-pill-icon" />
+                  ) : backupStatus === 'approved' ? (
+                    <CheckCircleOutlined className="orb-pill-icon" />
+                  ) : backupStatus === 'pending' ? (
+                    <ClockCircleOutlined className="orb-pill-icon" />
+                  ) : (
+                    <DownloadOutlined className="orb-pill-icon" />
+                  )}
+                  <span>
+                    {isOwnerAdmin
+                      ? 'Backup'
+                      : backupStatus === 'approved'
+                        ? 'DB Backup'
+                        : backupStatus === 'pending'
+                          ? 'Pending...'
+                          : 'Request Backup'}
+                  </span>
+                </button>
+              )}
+              {isOwnerAdmin && pendingBackupRequests.length > 0 && (
+                <button
+                  type="button"
+                  className="orb-pill-btn"
+                  title="Pending reseller backup requests"
+                  style={{ borderColor: '#f59e0b', color: '#f59e0b' }}
+                  onClick={() => setBackupRequestsModalOpen(true)}
+                >
+                  <BellOutlined className="orb-pill-icon" />
+                  <span>{pendingBackupRequests.length}</span>
                 </button>
               )}
               <button
@@ -153,6 +325,65 @@ export default function PanelLayout() {
           </div>
         </Layout>
         {wiping && <div className="orb-theme-wipe" aria-hidden="true" />}
+        <Modal
+          open={backupRequestsModalOpen}
+          title="درخواست‌های بکاپ نمایندگان / Reseller DB Backup Requests"
+          onCancel={() => setBackupRequestsModalOpen(false)}
+          footer={null}
+          destroyOnHidden
+        >
+          <Typography.Paragraph type="secondary" style={{ marginTop: 0 }}>
+            نمایندگان زیر درخواست دانلود بکاپ دیتابیس اختصاصی کاربران خود را ثبت کرده‌اند. با تایید شما، تیک مجوز برای آن‌ها فعال شده و می‌توانند فایل را دانلود کنند.
+          </Typography.Paragraph>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+            {pendingBackupRequests.map((req) => (
+              <div
+                key={req.id}
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: 12,
+                  padding: '10px 12px',
+                  borderRadius: 8,
+                  border: '1px solid rgba(128,128,128,0.2)',
+                }}
+              >
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+                  <Space size={6}>
+                    <Typography.Text strong>{req.username}</Typography.Text>
+                    <Tag color="gold" style={{ margin: 0 }}>#{req.id}</Tag>
+                  </Space>
+                  {req.backupRequestedAt ? (
+                    <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                      {new Date(req.backupRequestedAt).toLocaleString()}
+                    </Typography.Text>
+                  ) : null}
+                </div>
+                <Space size={8}>
+                  <Button
+                    danger
+                    size="small"
+                    icon={<CloseCircleOutlined />}
+                    loading={backupActionLoadingId === req.id}
+                    onClick={() => handleBackupDecision(req, false)}
+                  >
+                    رد
+                  </Button>
+                  <Button
+                    type="primary"
+                    size="small"
+                    icon={<CheckCircleOutlined />}
+                    loading={backupActionLoadingId === req.id}
+                    onClick={() => handleBackupDecision(req, true)}
+                  >
+                    تایید
+                  </Button>
+                </Space>
+              </div>
+            ))}
+          </div>
+        </Modal>
       </Layout>
     </ConfigProvider>
   );

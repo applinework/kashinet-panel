@@ -32,6 +32,7 @@ func (a *AdminController) initRouter(g *gin.RouterGroup) {
 	g.GET("/current", a.current)
 	g.GET("/backup", a.backupSelf)
 	g.GET("/backup/:id", a.backupByAdminID)
+	g.GET("/backupRequests", requireAdminPermission("admins", "update"), a.listBackupRequests)
 	g.GET("/list", requireAdminPermission("admins", "view"), a.list)
 	g.GET("/stats", requireAdminPermission("admins", "view"), a.stats)
 	g.GET("/get/:id", requireAdminPermission("admins", "view"), a.get)
@@ -47,6 +48,7 @@ func (a *AdminController) initRouter(g *gin.RouterGroup) {
 	g.POST("/users/removeAll/:id", requireAdminPermission("users", "delete"), a.removeAllUsers)
 	g.POST("/users/syncInbounds/:id", requireAdminPermission("users", "update"), a.syncInboundsUsers)
 	g.POST("/backupPermission/:id", requireAdminPermission("admins", "update"), a.setBackupPermission)
+	g.POST("/backupRequest", a.requestBackupSelf)
 	g.POST("/botToken/:id", requireAdminPermission("admins", "update"), a.issueBotToken)
 }
 
@@ -64,8 +66,11 @@ func (a *AdminController) current(c *gin.Context) {
 		"role_id":       user.RoleId,
 		"profileTitle":        user.ProfileTitle,
 		"profile_title":       user.ProfileTitle,
-		"canDownloadBackup":   user.CanDownloadBackup || role.OwnerRole,
-		"can_download_backup": user.CanDownloadBackup || role.OwnerRole,
+		"canDownloadBackup":     user.CanDownloadBackup || role.OwnerRole,
+		"can_download_backup":   user.CanDownloadBackup || role.OwnerRole,
+		"backupRequestStatus":   user.BackupRequestStatus,
+		"backup_request_status": user.BackupRequestStatus,
+		"backupRequestedAt":     user.BackupRequestedAt,
 		"permissions":         role.PermissionsJSON,
 		"limits":        role.LimitsJSON,
 		"features":      role.FeaturesJSON,
@@ -322,6 +327,28 @@ func (a *AdminController) setBackupPermission(c *gin.Context) {
 		return
 	}
 	jsonObj(c, gin.H{"id": id, "canDownloadBackup": req.Enabled}, nil)
+}
+
+func (a *AdminController) requestBackupSelf(c *gin.Context) {
+	user, role, ok := loginActiveAdminRole(c)
+	if !ok {
+		return
+	}
+	if role.OwnerRole {
+		jsonObj(c, gin.H{"status": "approved"}, nil)
+		return
+	}
+	status, err := a.adminService.RequestBackup(user.Id)
+	if err != nil {
+		jsonMsg(c, "request backup", err)
+		return
+	}
+	jsonObj(c, gin.H{"status": status}, nil)
+}
+
+func (a *AdminController) listBackupRequests(c *gin.Context) {
+	rows, err := a.adminService.ListPendingBackupRequests()
+	jsonObj(c, rows, err)
 }
 
 func (a *AdminController) issueBotToken(c *gin.Context) {
