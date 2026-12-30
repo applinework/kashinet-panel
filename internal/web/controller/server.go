@@ -4,6 +4,8 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
@@ -57,6 +59,7 @@ func (a *ServerController) initRouter(g *gin.RouterGroup) {
 	g.GET("/getUpdateStatus", a.getUpdateStatus)
 	g.GET("/getConfigJson", a.getConfigJson)
 	g.GET("/getDb", a.getDb)
+	g.GET("/getApk", a.getApk)
 	g.GET("/getMigration", a.getMigration)
 	g.GET("/getNewUUID", a.getNewUUID)
 	g.GET("/getWebCertFiles", a.getWebCertFiles)
@@ -373,6 +376,22 @@ func (a *ServerController) getDb(c *gin.Context) {
 	c.Header("Content-Type", "application/octet-stream")
 	c.Header("Content-Disposition", "attachment; filename="+filename)
 	_, _ = c.Writer.Write(db)
+}
+
+func (a *ServerController) getApk(c *gin.Context) {
+	candidates := []string{"/usr/local/x-ui/kashinet-panel.apk"}
+	if exe, err := os.Executable(); err == nil {
+		candidates = append([]string{filepath.Join(filepath.Dir(exe), "kashinet-panel.apk")}, candidates...)
+	}
+	for _, p := range candidates {
+		if info, err := os.Stat(p); err == nil && !info.IsDir() {
+			c.Header("Content-Type", "application/vnd.android.package-archive")
+			c.Header("Content-Disposition", "attachment; filename=kashinet-panel.apk")
+			c.File(p)
+			return
+		}
+	}
+	c.Redirect(http.StatusFound, "https://github.com/applinework/kashinet-panel/releases/download/latest/kashinet-panel.apk")
 }
 
 // getMigration downloads a cross-engine migration file: a .dump on SQLite or a

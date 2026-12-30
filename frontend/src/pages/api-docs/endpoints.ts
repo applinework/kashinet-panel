@@ -623,6 +623,12 @@ export const sections: readonly Section[] = [
       },
       {
         method: 'GET',
+        path: '/panel/api/server/getApk',
+        summary:
+          'Download the KashiNet Android management APK (serves local kashinet-panel.apk if present, otherwise redirects to the latest GitHub release asset).',
+      },
+      {
+        method: 'GET',
         path: '/panel/api/admins/backup',
         summary:
           'Download an isolated SQLite database backup containing only the authenticated reseller admin\'s own clients and sanitized inbounds. Requires owner approval (canDownloadBackup).',

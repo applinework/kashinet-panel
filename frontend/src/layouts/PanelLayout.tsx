@@ -3,6 +3,7 @@ import { Button, ConfigProvider, Dropdown, Layout, Modal, Space, Tag, Typography
 import type { MenuProps } from 'antd';
 import { Outlet, useLocation } from 'react-router';
 import {
+  AndroidOutlined,
   BellOutlined,
   CheckCircleOutlined,
   ClockCircleOutlined,
@@ -20,6 +21,8 @@ import { pauseAnimationsUntilLeave, useTheme } from '@/hooks/useTheme';
 import { useAdmin } from '@/pg-ui/hooks/use-admin';
 import { HttpUtil, LanguageManager } from '@/utils';
 import AppSidebar from '@/layouts/AppSidebar';
+import AppDownloadModal from '@/components/AppDownloadModal';
+import type { BeforeInstallPromptEvent } from '@/components/AppDownloadModal';
 import './PanelLayout.css';
 
 const ROUTE_TITLES: Record<string, string> = {
@@ -95,6 +98,17 @@ export default function PanelLayout() {
   >([]);
   const [backupRequestsModalOpen, setBackupRequestsModalOpen] = useState(false);
   const [backupActionLoadingId, setBackupActionLoadingId] = useState<number | null>(null);
+  const [appModalOpen, setAppModalOpen] = useState(false);
+  const [deferredInstallPrompt, setDeferredInstallPrompt] = useState<BeforeInstallPromptEvent | null>(null);
+
+  useEffect(() => {
+    const onBeforeInstallPrompt = (e: Event) => {
+      e.preventDefault();
+      setDeferredInstallPrompt(e as BeforeInstallPromptEvent);
+    };
+    window.addEventListener('beforeinstallprompt', onBeforeInstallPrompt);
+    return () => window.removeEventListener('beforeinstallprompt', onBeforeInstallPrompt);
+  }, []);
 
   useEffect(() => {
     if (!admin) return;
@@ -244,6 +258,15 @@ export default function PanelLayout() {
             </div>
 
             <div className="orb-topbar-right">
+              <button
+                type="button"
+                className="orb-pill-btn"
+                title="Download Mobile App (APK / PWA)"
+                onClick={() => setAppModalOpen(true)}
+              >
+                <AndroidOutlined className="orb-pill-icon" style={{ color: '#22c55e' }} />
+                <span>App</span>
+              </button>
               {admin && (
                 <button
                   type="button"
@@ -415,6 +438,12 @@ export default function PanelLayout() {
             ))}
           </div>
         </Modal>
+        <AppDownloadModal
+          open={appModalOpen}
+          onClose={() => setAppModalOpen(false)}
+          deferredInstallPrompt={deferredInstallPrompt}
+          onInstalled={() => setDeferredInstallPrompt(null)}
+        />
       </Layout>
     </ConfigProvider>
   );
