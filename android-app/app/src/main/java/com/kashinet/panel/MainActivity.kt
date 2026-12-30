@@ -32,6 +32,7 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.GravityCompat
 import androidx.drawerlayout.widget.DrawerLayout
 import androidx.swiperefreshlayout.widget.SwipeRefreshLayout
+import org.json.JSONObject
 
 class MainActivity : AppCompatActivity() {
 
@@ -47,7 +48,13 @@ class MainActivity : AppCompatActivity() {
     private var savedBaseUrl: String = ""
     private var navItems: List<Pair<TextView, NavEntry>> = emptyList()
 
-    private data class NavEntry(val label: String, val subPath: String)
+    private data class NavEntry(
+        val label: String,
+        val subPath: String,
+        val sectionId: Int,
+        val resources: List<String>,
+        val actions: List<String> = listOf("read", "view"),
+    )
 
     private val fileChooserLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult(),
@@ -158,6 +165,7 @@ class MainActivity : AppCompatActivity() {
                 if (!isLocal && view != null) {
                     injectMobileFitCss(view)
                     highlightActiveNav(url ?: "")
+                    fetchAdminRolePermissions(view)
                 }
             }
 
@@ -218,18 +226,18 @@ class MainActivity : AppCompatActivity() {
         findViewById<Button>(R.id.btnReload).setOnClickListener { webView.reload() }
 
         navItems = listOf(
-            findViewById<TextView>(R.id.navDashboard) to NavEntry("Dashboard", "panel/"),
-            findViewById<TextView>(R.id.navClients) to NavEntry("Clients", "panel/clients"),
-            findViewById<TextView>(R.id.navInbounds) to NavEntry("Inbounds", "panel/inbounds"),
-            findViewById<TextView>(R.id.navGroups) to NavEntry("Groups", "panel/groups"),
-            findViewById<TextView>(R.id.navAdmins) to NavEntry("Admins", "panel/admins"),
-            findViewById<TextView>(R.id.navRoles) to NavEntry("Admin Roles", "panel/admin-roles"),
-            findViewById<TextView>(R.id.navNodes) to NavEntry("Nodes", "panel/nodes"),
-            findViewById<TextView>(R.id.navHosts) to NavEntry("Hosts", "panel/hosts"),
-            findViewById<TextView>(R.id.navOutbounds) to NavEntry("Outbounds", "panel/outbound"),
-            findViewById<TextView>(R.id.navRouting) to NavEntry("Routing", "panel/routing"),
-            findViewById<TextView>(R.id.navXray) to NavEntry("Xray Configs", "panel/xray"),
-            findViewById<TextView>(R.id.navSettings) to NavEntry("Settings", "panel/settings"),
+            findViewById<TextView>(R.id.navDashboard) to NavEntry("Dashboard", "panel/", R.id.secManagement, listOf("system")),
+            findViewById<TextView>(R.id.navClients) to NavEntry("Clients", "panel/clients", R.id.secManagement, listOf("users")),
+            findViewById<TextView>(R.id.navInbounds) to NavEntry("Inbounds", "panel/inbounds", R.id.secManagement, listOf("inbounds")),
+            findViewById<TextView>(R.id.navGroups) to NavEntry("Groups", "panel/groups", R.id.secManagement, listOf("groups")),
+            findViewById<TextView>(R.id.navAdmins) to NavEntry("Admins", "panel/admins", R.id.secReseller, listOf("admins")),
+            findViewById<TextView>(R.id.navRoles) to NavEntry("Admin Roles", "panel/admin-roles", R.id.secReseller, listOf("admin_roles", "roles")),
+            findViewById<TextView>(R.id.navNodes) to NavEntry("Nodes", "panel/nodes", R.id.secNetwork, listOf("nodes")),
+            findViewById<TextView>(R.id.navHosts) to NavEntry("Hosts", "panel/hosts", R.id.secNetwork, listOf("hosts")),
+            findViewById<TextView>(R.id.navOutbounds) to NavEntry("Outbounds", "panel/outbound", R.id.secNetwork, listOf("outbounds")),
+            findViewById<TextView>(R.id.navRouting) to NavEntry("Routing", "panel/routing", R.id.secNetwork, listOf("routing")),
+            findViewById<TextView>(R.id.navXray) to NavEntry("Xray Configs", "panel/xray", R.id.secNetwork, listOf("cores")),
+            findViewById<TextView>(R.id.navSettings) to NavEntry("Settings", "panel/settings", 0, listOf("settings")),
         )
 
         for ((view, entry) in navItems) {
@@ -295,6 +303,89 @@ class MainActivity : AppCompatActivity() {
             })();
         """.trimIndent()
         view.evaluateJavascript(js, null)
+    }
+
+    private fun fetchAdminRolePermissions(view: WebView) {
+        val js = """
+            (function() {
+              try {
+                var base = window.X_UI_BASE_PATH || '/';
+                if (!base.endsWith('/')) base += '/';
+                fetch(base + 'panel/api/admins/current', { credentials: 'include' })
+                  .then(function(r) { return r.text(); })
+                  .then(function(txt) {
+                    if (window.KashiNetNative && window.KashiNetNative.syncAdminRole) {
+                      window.KashiNetNative.syncAdminRole(txt);
+                    }
+                  })
+                  .catch(function() {});
+              } catch (e) {}
+            })();
+        """.trimIndent()
+        view.evaluateJavascript(js, null)
+    }
+
+    private fun permissionValueAllowed(value: Any?): Boolean {
+        return when (value) {
+            is Boolean -> value
+            is Number -> value.toDouble() != 0.0
+            is String -> value.trim().lowercase() in setOf("true", "yes", "1", "own", "all", "2")
+            is JSONObject -> permissionValueAllowed(value.opt("scope"))
+            else -> false
+        }
+    }
+
+    private fun applyRolePermissions(rawJson: String) {
+        try {
+            val root = JSONObject(rawJson)
+            if (!root.optBoolean("success", false)) return
+            val obj = root.optJSONObject("obj") ?: return
+            val role = obj.optJSONObject("role")
+            val isOwner = role?.optBoolean("is_owner", false) == true ||
+                role?.optBoolean("ownerRole", false) == true ||
+                role?.optBoolean("owner_role", false) == true
+
+            val username = obj.optString("username", "")
+            val roleName = role?.optString("name", "") ?: ""
+            val host = if (savedBaseUrl.isBlank()) "" else (Uri.parse(savedBaseUrl).host ?: savedBaseUrl)
+            if (username.isNotBlank()) {
+                val roleLabel = if (roleName.isNotBlank()) " ($roleName)" else ""
+                tvServerHost.text = "$username$roleLabel • $host"
+            }
+
+            val permsObj: JSONObject = when (val rawPerms = role?.opt("permissions") ?: obj.opt("permissions")) {
+                is JSONObject -> rawPerms
+                is String -> try { JSONObject(rawPerms) } catch (_: Exception) { JSONObject() }
+                else -> JSONObject()
+            }
+
+            val sectionVisible = mutableMapOf(
+                R.id.secManagement to false,
+                R.id.secReseller to false,
+                R.id.secNetwork to false,
+            )
+
+            for ((view, entry) in navItems) {
+                val allowed = if (isOwner) {
+                    true
+                } else {
+                    entry.resources.any { resKey ->
+                        val resObj = permsObj.optJSONObject(resKey) ?: return@any false
+                        entry.actions.any { actKey -> permissionValueAllowed(resObj.opt(actKey)) }
+                    }
+                }
+                view.visibility = if (allowed) View.VISIBLE else View.GONE
+                if (allowed && entry.sectionId != 0) {
+                    sectionVisible[entry.sectionId] = true
+                }
+            }
+
+            for ((secId, hasItems) in sectionVisible) {
+                findViewById<TextView>(secId).visibility = if (hasItems) View.VISIBLE else View.GONE
+            }
+        } catch (_: Exception) {
+            // Keep current drawer state if unauthenticated (e.g., on login page).
+        }
     }
 
     private fun navigatePanel(subPath: String, label: String) {
@@ -384,6 +475,11 @@ class MainActivity : AppCompatActivity() {
             if (savedBaseUrl.isNotBlank()) {
                 runOnUiThread { webView.loadUrl(savedBaseUrl) }
             }
+        }
+
+        @JavascriptInterface
+        fun syncAdminRole(rawJson: String) {
+            runOnUiThread { applyRolePermissions(rawJson) }
         }
     }
 }
