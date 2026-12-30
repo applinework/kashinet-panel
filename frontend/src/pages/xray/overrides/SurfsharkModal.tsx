@@ -238,6 +238,12 @@ interface SurfsharkIKEv2Tunnel {
   exitIp?: string;
   status: string;
   lastError?: string;
+  lastPingMs?: number;
+  lastJitterMs?: number;
+  lastIranPingMs?: number;
+  lastPhonePingMs?: number;
+  lastPacket64kOk?: boolean;
+  lastDownloadMbps?: number;
   targetInboundIds?: number[];
   inboundTags?: string[];
   updatedAt?: number;
@@ -510,6 +516,7 @@ export default function SurfsharkModal({
   const [ikev2CustomCA, setIkev2CustomCA] = useState<string>('');
   const [ikev2Cluster, setIkev2Cluster] = useState<string>('');
   const [ikev2InboundIds, setIkev2InboundIds] = useState<number[]>([]);
+  const [ikev2IranIp, setIkev2IranIp] = useState<string>('');
   const [ikev2Saving, setIkev2Saving] = useState<boolean>(false);
   const [ikev2Adding, setIkev2Adding] = useState<boolean>(false);
   const [ikev2BusyTag, setIkev2BusyTag] = useState<string>('');
@@ -1246,16 +1253,31 @@ export default function SurfsharkModal({
     try {
       const res = await HttpUtil.post(
         '/panel/api/xray/surfshark/testIkev2Tunnel',
-        { outboundTag },
+        { outboundTag, iranRelayAddr: ikev2IranIp.trim() },
         JSON_OPTS,
       );
       if (res?.success && res.obj) {
-        const r = res.obj as { connected?: boolean; exitIp?: string; downloadMbps?: number; latencyMs?: number; message?: string };
+        const r = res.obj as {
+          connected?: boolean;
+          exitIp?: string;
+          downloadMbps?: number;
+          latencyMs?: number;
+          jitterMs?: number;
+          packet64kOk?: boolean;
+          iranPingMs?: number;
+          estPhonePingMs?: number;
+          message?: string;
+        };
         if (r.connected) {
+          const iranPart = r.iranPingMs
+            ? isFa
+              ? ` | ایران↔خارج: ${r.iranPingMs}ms | گوشی≈${r.estPhonePingMs}ms`
+              : ` | Iran: ${r.iranPingMs}ms | Phone≈${r.estPhonePingMs}ms`
+            : '';
           messageApi.success(
             isFa
-              ? `متصل ✅ | IP: ${r.exitIp} | پینگ: ${r.latencyMs}ms${r.downloadMbps ? ` | سرعت: ${r.downloadMbps} Mbps` : ''}`
-              : `Connected | IP: ${r.exitIp} | ${r.latencyMs}ms${r.downloadMbps ? ` | ${r.downloadMbps} Mbps` : ''}`,
+              ? `متصل ✅ | IP: ${r.exitIp} | پینگ: ${r.latencyMs}ms (نوسان ${r.jitterMs ?? 0}ms) | 64KB: ${r.packet64kOk ? '✓' : '✗'}${r.downloadMbps ? ` | ${r.downloadMbps} Mbps` : ''}${iranPart}`
+              : `Connected | IP: ${r.exitIp} | ${r.latencyMs}ms (jitter ${r.jitterMs ?? 0}ms) | 64KB: ${r.packet64kOk ? 'OK' : 'FAIL'}${r.downloadMbps ? ` | ${r.downloadMbps} Mbps` : ''}${iranPart}`,
           );
         } else {
           messageApi.warning(r.message || (isFa ? 'پاسخی از تانل دریافت نشد' : 'No response from tunnel'));
@@ -2910,6 +2932,19 @@ export default function SurfsharkModal({
                   </Row>
                 </Card>
 
+                <Input
+                  size="small"
+                  allowClear
+                  style={{ maxWidth: 320 }}
+                  value={ikev2IranIp}
+                  onChange={(e) => setIkev2IranIp(e.target.value)}
+                  placeholder={
+                    isFa
+                      ? 'آی‌پی سرور ایران (رله) برای تست پینگ واقعی گوشی'
+                      : 'Iran relay IP (optional) for real phone ping'
+                  }
+                />
+
                 <Table<SurfsharkIKEv2Tunnel>
                   size="small"
                   rowKey="outboundTag"
@@ -2945,11 +2980,22 @@ export default function SurfsharkModal({
                     {
                       title: isFa ? 'وضعیت / Exit IP' : 'Status / Exit IP',
                       render: (_: unknown, r: SurfsharkIKEv2Tunnel) => (
-                        <Space direction="vertical" size={0}>
-                          <Tag color={r.status === 'connected' ? 'green' : r.status === 'error' ? 'red' : 'gold'}>
-                            {r.status}
-                          </Tag>
-                          <Text style={{ fontSize: 12 }}>{r.exitIp || r.lastError || '-'}</Text>
+                        <Space direction="vertical" size={2}>
+                          <Space size={4}>
+                            <Tag color={r.status === 'connected' ? 'green' : r.status === 'error' ? 'red' : 'gold'}>
+                              {r.status}
+                            </Tag>
+                            <Text style={{ fontSize: 12 }}>{r.exitIp || r.lastError || '-'}</Text>
+                          </Space>
+                          {Boolean(r.lastPingMs || r.lastDownloadMbps) && (
+                            <Text type="secondary" style={{ fontSize: 11 }}>
+                              {r.lastPingMs ? `${r.lastPingMs}ms` : ''}
+                              {r.lastJitterMs !== undefined ? ` • J${r.lastJitterMs}ms` : ''}
+                              {r.lastPacket64kOk !== undefined ? ` • 64KB ${r.lastPacket64kOk ? '✓' : '✗'}` : ''}
+                              {r.lastDownloadMbps ? ` • ${r.lastDownloadMbps} Mbps` : ''}
+                              {r.lastIranPingMs ? ` • ایران ${r.lastIranPingMs}ms → گوشی≈${r.lastPhonePingMs}ms` : ''}
+                            </Text>
+                          )}
                         </Space>
                       ),
                     },

@@ -507,13 +507,14 @@ func (a *XraySettingController) surfshark(c *gin.Context) {
 		resp, err = a.SurfsharkService.DeleteIKEv2Tunnel(payload.OutboundTag)
 	case "testIkev2Tunnel":
 		var payload struct {
-			OutboundTag string `json:"outboundTag"`
+			OutboundTag   string `json:"outboundTag"`
+			IranRelayAddr string `json:"iranRelayAddr"`
 		}
 		if bindErr := c.ShouldBindJSON(&payload); bindErr != nil {
 			err = bindErr
 			break
 		}
-		resp, err = a.SurfsharkService.TestIKEv2Tunnel(payload.OutboundTag)
+		resp, err = a.SurfsharkService.TestIKEv2Tunnel(payload.OutboundTag, payload.IranRelayAddr)
 	default:
 		jsonMsg(c, "unknown action", common.NewError("unknown action"))
 		return

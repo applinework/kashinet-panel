@@ -5,11 +5,13 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -82,13 +84,19 @@ type SurfsharkIKEv2Tunnel struct {
 	InterfaceName   string `json:"interfaceName"`
 	TableID         int    `json:"tableId"`
 	RulePriority    int    `json:"rulePriority"`
-	VirtualIP       string `json:"virtualIp,omitempty"`
-	ExitIP          string `json:"exitIp,omitempty"`
-	Status          string `json:"status"` // connected | pending | error | configured
-	LastError       string `json:"lastError,omitempty"`
-	TargetInboundID []int  `json:"targetInboundIds,omitempty"`
-	InboundTags     []string `json:"inboundTags,omitempty"`
-	UpdatedAt       int64  `json:"updatedAt"`
+	VirtualIP        string   `json:"virtualIp,omitempty"`
+	ExitIP           string   `json:"exitIp,omitempty"`
+	Status           string   `json:"status"` // connected | pending | error | configured
+	LastError        string   `json:"lastError,omitempty"`
+	LastPingMs       int64    `json:"lastPingMs,omitempty"`
+	LastJitterMs     int64    `json:"lastJitterMs,omitempty"`
+	LastIranPingMs   int64    `json:"lastIranPingMs,omitempty"`
+	LastPhonePingMs  int64    `json:"lastPhonePingMs,omitempty"`
+	LastPacket64kOK  *bool    `json:"lastPacket64kOk,omitempty"`
+	LastDownloadMbps float64  `json:"lastDownloadMbps,omitempty"`
+	TargetInboundID  []int    `json:"targetInboundIds,omitempty"`
+	InboundTags      []string `json:"inboundTags,omitempty"`
+	UpdatedAt        int64    `json:"updatedAt"`
 }
 
 // SurfsharkIKEv2Config stores Manual Setup IKEv2 credentials, optional custom Root CA, and active tunnels.
@@ -118,15 +126,19 @@ type SurfsharkIKEv2AddRequest struct {
 	TargetInboundIDs []int  `json:"targetInboundIds,omitempty"`
 }
 
-// SurfsharkIKEv2TestResult reports live tunnel state, exit IP, and throughput.
+// SurfsharkIKEv2TestResult reports live tunnel state, real-packet RTT/jitter/64KB MTU, optional Iran relay RTT, and throughput.
 type SurfsharkIKEv2TestResult struct {
-	OutboundTag  string  `json:"outboundTag"`
-	Connected    bool    `json:"connected"`
-	VirtualIP    string  `json:"virtualIp,omitempty"`
-	ExitIP       string  `json:"exitIp,omitempty"`
-	DownloadMbps float64 `json:"downloadMbps,omitempty"`
-	LatencyMs    int64   `json:"latencyMs,omitempty"`
-	Message      string  `json:"message,omitempty"`
+	OutboundTag    string  `json:"outboundTag"`
+	Connected      bool    `json:"connected"`
+	VirtualIP      string  `json:"virtualIp,omitempty"`
+	ExitIP         string  `json:"exitIp,omitempty"`
+	IranPingMs     int64   `json:"iranPingMs,omitempty"`
+	EstPhonePingMs int64   `json:"estPhonePingMs,omitempty"`
+	LatencyMs      int64   `json:"latencyMs,omitempty"`
+	JitterMs       int64   `json:"jitterMs,omitempty"`
+	Packet64kOK    bool    `json:"packet64kOk"`
+	DownloadMbps   float64 `json:"downloadMbps,omitempty"`
+	Message        string  `json:"message,omitempty"`
 }
 
 // ValidateIKEv2CACert checks that pemData contains at least one valid X.509 certificate.
@@ -650,8 +662,56 @@ func (s *SurfsharkService) DeleteIKEv2Tunnel(outboundTag string) (*SurfsharkIKEv
 	return &creds.IKEv2, nil
 }
 
-// TestIKEv2Tunnel checks live strongSwan SA state, exit IP, and 2MB download speed over xfrmN.
-func (s *SurfsharkService) TestIKEv2Tunnel(outboundTag string) (*SurfsharkIKEv2TestResult, error) {
+var surfsharkIKEv2PingAvgRe = regexp.MustCompile(`(?:rtt|round-trip) min/avg/max(?:/mdev)? = [0-9.]+/([0-9.]+)/`)
+
+func measureIranRelayPingMs(rawAddr string) int64 {
+	addr := strings.TrimSpace(rawAddr)
+	if addr == "" {
+		return 0
+	}
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		host = strings.Trim(addr, "[]")
+		port = ""
+	}
+	if port != "" {
+		var samples []int64
+		for i := 0; i < 3; i++ {
+			st := time.Now()
+			conn, dErr := net.DialTimeout("tcp", net.JoinHostPort(host, port), 2500*time.Millisecond)
+			if dErr == nil {
+				_ = conn.Close()
+				samples = append(samples, time.Since(st).Milliseconds())
+			}
+		}
+		if len(samples) > 0 {
+			sort.Slice(samples, func(i, j int) bool { return samples[i] < samples[j] })
+			return samples[len(samples)/2]
+		}
+		return 0
+	}
+	if runtime.GOOS == "linux" {
+		if out, pErr := exec.Command("ping", "-c", "3", "-W", "2", "-q", host).Output(); pErr == nil {
+			if m := surfsharkIKEv2PingAvgRe.FindStringSubmatch(string(out)); len(m) == 2 {
+				if avg, fErr := strconv.ParseFloat(m[1], 64); fErr == nil && avg > 0 {
+					return int64(avg + 0.5)
+				}
+			}
+		}
+	}
+	for _, p := range []string{"443", "80", "22"} {
+		st := time.Now()
+		conn, dErr := net.DialTimeout("tcp", net.JoinHostPort(host, p), 2*time.Second)
+		if dErr == nil {
+			_ = conn.Close()
+			return time.Since(st).Milliseconds()
+		}
+	}
+	return 0
+}
+
+// TestIKEv2Tunnel runs real-packet RTT/jitter, 64KB MTU, download speed, and optional Iran relay ping tests over xfrmN.
+func (s *SurfsharkService) TestIKEv2Tunnel(outboundTag string, iranRelayAddr string) (*SurfsharkIKEv2TestResult, error) {
 	tag := strings.TrimSpace(outboundTag)
 	creds, err := s.GetData()
 	if err != nil {
@@ -667,6 +727,14 @@ func (s *SurfsharkService) TestIKEv2Tunnel(outboundTag string) (*SurfsharkIKEv2T
 	if target == nil {
 		return nil, common.NewError("IKEv2 tunnel not found")
 	}
+	iranAddr := strings.TrimSpace(iranRelayAddr)
+	if iranAddr == "" {
+		if len(creds.IranServers) > 0 && strings.TrimSpace(creds.IranServers[0].Address) != "" {
+			iranAddr = strings.TrimSpace(creds.IranServers[0].Address)
+		} else {
+			iranAddr = strings.TrimSpace(creds.IranServerAddr)
+		}
+	}
 	res := &SurfsharkIKEv2TestResult{
 		OutboundTag: target.OutboundTag,
 		VirtualIP:   target.VirtualIP,
@@ -676,12 +744,10 @@ func (s *SurfsharkService) TestIKEv2Tunnel(outboundTag string) (*SurfsharkIKEv2T
 		res.Message = "Live tunnel test is only available on Linux servers"
 		return res, nil
 	}
-	start := time.Now()
 	ipOut, err := exec.Command("curl", "--interface", target.InterfaceName, "-s", "--max-time", "8", "https://api.ipify.org").Output()
 	if err == nil && strings.TrimSpace(string(ipOut)) != "" {
 		res.Connected = true
 		res.ExitIP = strings.TrimSpace(string(ipOut))
-		res.LatencyMs = time.Since(start).Milliseconds()
 		target.ExitIP = res.ExitIP
 		target.Status = "connected"
 		target.LastError = ""
@@ -692,11 +758,62 @@ func (s *SurfsharkService) TestIKEv2Tunnel(outboundTag string) (*SurfsharkIKEv2T
 		target.LastError = res.Message
 	}
 	if res.Connected {
+		// 1. Real 4-packet HTTP 204 RTT & jitter over xfrmN
+		var rtts []int64
+		for i := 0; i < 4; i++ {
+			tOut, tErr := exec.Command("curl", "--interface", target.InterfaceName, "-o", "/dev/null", "-s", "-w", "%{time_total}", "--max-time", "6", "https://www.google.com/generate_204").Output()
+			if tErr == nil {
+				if sec, pErr := strconv.ParseFloat(strings.TrimSpace(string(tOut)), 64); pErr == nil && sec > 0 {
+					rtts = append(rtts, int64(sec*1000+0.5))
+				}
+			}
+		}
+		if len(rtts) > 0 {
+			var sum, minV, maxV int64
+			minV, maxV = rtts[0], rtts[0]
+			for _, v := range rtts {
+				sum += v
+				if v < minV {
+					minV = v
+				}
+				if v > maxV {
+					maxV = v
+				}
+			}
+			res.LatencyMs = sum / int64(len(rtts))
+			res.JitterMs = maxV - minV
+		}
+
+		// 2. Real 64KB packet test (checks fragmentation / MTU health)
+		pktOut, pktErr := exec.Command("curl", "--interface", target.InterfaceName, "-o", "/dev/null", "-s", "-w", "%{size_download}", "--max-time", "8", "https://speed.cloudflare.com/__down?bytes=65536").Output()
+		if pktErr == nil {
+			if sz, pErr := strconv.ParseFloat(strings.TrimSpace(string(pktOut)), 64); pErr == nil && sz >= 65536 {
+				res.Packet64kOK = true
+			}
+		}
+
+		// 3. Real 2MB download speed test
 		if spOut, spErr := exec.Command("curl", "--interface", target.InterfaceName, "-o", "/dev/null", "-s", "-w", "%{speed_download}", "--max-time", "12", "https://speed.cloudflare.com/__down?bytes=2097152").Output(); spErr == nil {
 			if bps, pErr := strconv.ParseFloat(strings.TrimSpace(string(spOut)), 64); pErr == nil && bps > 0 {
 				res.DownloadMbps = float64(int((bps*8/1_000_000)*100)) / 100
 			}
 		}
+
+		// 4. Optional Iran relay ping -> estimated phone RTT
+		if iranAddr != "" {
+			res.IranPingMs = measureIranRelayPingMs(iranAddr)
+			if res.IranPingMs > 0 {
+				res.EstPhonePingMs = 20 + res.IranPingMs + res.LatencyMs
+			}
+		}
+
+		ok64 := res.Packet64kOK
+		target.LastPingMs = res.LatencyMs
+		target.LastJitterMs = res.JitterMs
+		target.LastIranPingMs = res.IranPingMs
+		target.LastPhonePingMs = res.EstPhonePingMs
+		target.LastPacket64kOK = &ok64
+		target.LastDownloadMbps = res.DownloadMbps
 	}
 	target.UpdatedAt = time.Now().Unix()
 	_ = s.saveCredentialsRaw(creds)
